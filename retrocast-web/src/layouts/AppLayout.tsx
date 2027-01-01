@@ -48,7 +48,7 @@ export default function AppLayout() {
         const { guilds, selectedGuildId } =
           useGuildsStore.getState();
         // Auto-select first guild if none selected
-        if (!selectedGuildId && guilds.size > 0) {
+        if (!selectedGuildId && !useDMsStore.getState().showDMList && guilds.size > 0) {
           const firstGuild = (inviteGuildId ? guilds.get(inviteGuildId) : undefined) ?? guilds.values().next().value;
           if (firstGuild) {
             void selectGuildChannels(firstGuild.id, { refresh: true }).catch(() => {});
@@ -92,11 +92,12 @@ export default function AppLayout() {
   }
 
   return (
-    <div className="flex h-screen bg-bg-primary text-text-primary">
+    <div className="flex h-dvh bg-bg-primary text-text-primary">
       {/* Mobile hamburger button */}
       <button
         onClick={() => setSidebarOpen((v) => !v)}
-        className="fixed left-2 top-2 z-40 flex h-8 w-8 items-center justify-center rounded bg-bg-secondary text-text-muted md:hidden"
+        className={`fixed top-2 z-40 flex h-8 w-8 items-center justify-center rounded bg-bg-secondary text-text-primary md:hidden ${sidebarOpen ? "right-2" : "left-2"}`}
+        aria-expanded={sidebarOpen}
         aria-label="Toggle sidebar"
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
@@ -119,7 +120,8 @@ export default function AppLayout() {
         }`}
       >
         <ServerList />
-        <ChannelSidebar />
+        {/* Reopening the same DM does not change selectedDMId. */}
+        <ChannelSidebar onDMSelected={() => setSidebarOpen(false)} />
       </div>
 
       <main className="flex flex-1 flex-col overflow-hidden">

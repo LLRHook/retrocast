@@ -23,6 +23,13 @@ const apiUrl=compile(readFileSync(resolve('src/lib/api.ts'),'utf8'),'api');
 const {api,ApiClientError}=await import(apiUrl);
 const authSource=readFileSync(resolve('src/stores/auth.ts'),'utf8').replace('"@/lib/api"',JSON.stringify(apiUrl)).replace('"zustand"',JSON.stringify(pathToFileURL(require.resolve('zustand')).href));
 const {useAuthStore}=await import(compile(authSource,'auth'));
+// Finish asynchronous fixture setup before registering tests. With a name filter,
+// the runner can finish a skipped batch and clean up modules during an import.
+const hooksUrl=compile(`export let values=[];let cursor=0;
+ export function reset(next=[]){values=next;cursor=0}
+ export function useState(initial){const i=cursor++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=typeof v==='function'?v(values[i]):v}]}
+ export function useCallback(fn){return fn};export function useRef(initial){return {current:initial}};export function useEffect(){};`,'hooks');
+const hooks=await import(hooksUrl);
 test('204 deletes succeed, success and upload unwrap, errors preserve detail',async()=>{
  globalThis.fetch=async()=>new Response(null,{status:204});assert.equal(await api.delete('/empty'),undefined);
  globalThis.fetch=async()=>Response.json({data:{id:'9007199254740993'}});assert.equal((await api.get('/resource')).id,'9007199254740993');
@@ -106,11 +113,6 @@ test('logout clears state on 429, 500 and failed revoke retry',async()=>{
 // Render the real component functions with deterministic hooks and inspect their
 // event handlers/selectors. No source-expression matching for these regressions.
 const jsxUrl=compile('export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment=Symbol("Fragment");','jsx');
-const hooksUrl=compile(`export let values=[];let cursor=0;
- export function reset(next=[]){values=next;cursor=0}
- export function useState(initial){const i=cursor++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=typeof v==='function'?v(values[i]):v}]}
- export function useCallback(fn){return fn};export function useRef(initial){return {current:initial}};export function useEffect(){};`,'hooks');
-const hooks=await import(hooksUrl);
 const emptyComponentUrl=compile('export default function Component(){return null};','empty-component');
 function storeModule(name, state) {
  const url=compile('export let state;export const selected=[];export function setState(value){state=value;selected.length=0};export function '+name+'(selector){const value=selector(state);selected.push(value);return value};'+name+'.getState=()=>state;',name);
@@ -208,20 +210,27 @@ test('MemberList empty selectors keep the same snapshot on repeated reads',async
  assert.equal(members.module.selected[0],firstMembers);assert.equal(roles.module.selected[0],firstRoles);
 });
 
+function renderComposer(Component, content = '', files = []) {
+ const draft = {content, files, sending:false, error:''};
+ hooks.reset();
+ const render = () => Component({channelId:'channel',draft,updateDraft:patch=>Object.assign(draft,patch)});
+ return {draft,render};
+}
+
 test('message composer links uploaded ids and retains files without text',async()=>{
  const calls=[];globalThis.composerCalls=calls;
  const fakeApi=compile('export class ApiClientError extends Error {} export const api={upload:async(path,file)=>{globalThis.composerCalls.push({path,file});return {id:"9007199254740993",message_id:null}},post:async(path,body)=>{globalThis.composerCalls.push({path,body});return {id:"message"}}}','composer-api');
  const {default:MessageInput}=await component('MessageInput',{'@/lib/api':fakeApi});
  const file=new File(['hello'],'proof.txt',{type:'text/plain'});
- hooks.reset(['with attachment',false,[file]]);let tree=MessageInput({channelId:'channel'});
+ let fixture=renderComposer(MessageInput,'with attachment',[file]);let tree=fixture.render();
  element(tree,n=>n.type==='textarea').props.onKeyDown({key:'Enter',shiftKey:false,preventDefault(){}});
  await new Promise(setImmediate);
  assert.equal(calls.length,2);assert.equal(calls[0].path,'/api/v1/channels/channel/attachments');
- assert.deepEqual(calls[1].body,{content:'with attachment',attachment_ids:['9007199254740993']});assert.deepEqual(hooks.values[2],[]);
- calls.length=0;hooks.reset(['',false,[file]]);tree=MessageInput({channelId:'channel'});
+ assert.deepEqual(calls[1].body,{content:'with attachment',attachment_ids:['9007199254740993']});assert.deepEqual(fixture.draft.files,[]);
+ calls.length=0;fixture=renderComposer(MessageInput,'',[file]);tree=fixture.render();
  assert.equal(element(tree,n=>n.type==='p'&&n.props.children==='Add a message to send these files.').props.children,'Add a message to send these files.');
  element(tree,n=>n.type==='textarea').props.onKeyDown({key:'Enter',shiftKey:false,preventDefault(){}});
- await new Promise(setImmediate);assert.equal(calls.length,0);assert.deepEqual(hooks.values[2],[file]);delete globalThis.composerCalls;
+ await new Promise(setImmediate);assert.equal(calls.length,0);assert.deepEqual(fixture.draft.files,[file]);delete globalThis.composerCalls;
 });
 
 test('UserSettings always navigates when disconnect or logout throws',async()=>{
@@ -580,11 +589,11 @@ test('Pilot expired channel refreshes once and replaces stored token',async()=>{
  assert.equal((await api.get('/api/v1/channels/channel')).id,'channel');assert.equal(refreshes,1);assert.equal(requests,2);assert.equal(storage.get('refreshToken'),'rotated');
 });
 test('Pilot composer sends hi, clears and throttles twenty seconds of input',async()=>{
- const calls=[];globalThis.l40Posts=calls;const a=compile('export const api={post:async(...args)=>{globalThis.l40Posts.push(args);return {}}};','pilot-composer-api');
- const {default:Composer}=await component('MessageInput',{'@/lib/api':a});hooks.reset(['hi',false,[]]);let tree=Composer({channelId:'channel'});
+ const calls=[];globalThis.l40Posts=calls;const a=compile('export class ApiClientError extends Error {} export const api={post:async(...args)=>{globalThis.l40Posts.push(args);return {}}};','pilot-composer-api');
+ const {default:Composer}=await component('MessageInput',{'@/lib/api':a});const fixture=renderComposer(Composer,'hi');let tree=fixture.render();
  element(tree,n=>n.type==='textarea').props.onKeyDown({key:'Enter',shiftKey:false,preventDefault(){}});await new Promise(setImmediate);
- assert.deepEqual(calls,[['/api/v1/channels/channel/messages',{content:'hi',attachment_ids:[]}]]);assert.equal(hooks.values[0],'');
- const now=Date.now;try{calls.length=0;hooks.reset();tree=Composer({channelId:'channel'});const input=element(tree,n=>n.type==='textarea');for(let i=0;i<20;i++){Date.now=()=>100000+i*1000;input.props.onChange({target:{value:'hi'+i}})}assert.equal(calls.length,3);assert.ok(calls.every(p=>p[0]==='/api/v1/channels/channel/typing'));}finally{Date.now=now;delete globalThis.l40Posts}
+ assert.deepEqual(calls,[['/api/v1/channels/channel/messages',{content:'hi',attachment_ids:[]}]]);assert.equal(fixture.draft.content,'');
+ const now=Date.now;try{calls.length=0;tree=renderComposer(Composer).render();const input=element(tree,n=>n.type==='textarea');for(let i=0;i<20;i++){Date.now=()=>100000+i*1000;input.props.onChange({target:{value:'hi'+i}})}assert.equal(calls.length,3);assert.ok(calls.every(p=>p[0]==='/api/v1/channels/channel/typing'));}finally{Date.now=now;delete globalThis.l40Posts}
 });
 test('Pilot typing expires at eight seconds and renewed signals extend it',async()=>{
  const source=readFileSync('src/stores/typing.ts','utf8').replace('"zustand"',JSON.stringify(pathToFileURL(require.resolve('zustand')).href));const {useTypingStore:s}=await import(compile(source,'pilot-typing'));
@@ -803,6 +812,136 @@ test('L44 R2 mobile sidebar ignores null channel changes and retains DM behavior
  const r=await r2Fixture(),eff=await r2Layout(r,true);const cleanup=eff.effects[1]();r.C.getState().selectChannel(null);assert.deepEqual(eff.writes,[]);
  r.C.getState().selectChannel('a-text');assert.deepEqual(eff.writes,[false]);r.C.getState().selectChannel('a-text');assert.deepEqual(eff.writes,[false]);
  r.D.setState({selectedDMId:'dm'});r.D.setState({selectedDMId:null});assert.deepEqual(eff.writes,[false,false,false]);cleanup();
+});
+
+test('Profile DM ignores self and groups, coalesces clicks, retries and survives a late inbox response', async () => {
+ const r = await r2Fixture();
+ const auth = await storeModule('useAuthStore', {user:{id:'me'}});
+ const {default:StartDM} = await component('StartDM', {
+  '@/lib/api':r.fakeApi, '@/stores/auth':auth.url, '@/lib/invite':r.u.invite,
+  '@/stores/guilds':r.wrap('useGuildsStore',r.u.guilds), '@/stores/dms':r.wrap('useDMsStore',r.u.dms),
+ });
+ const peer = {id:'9007199254740993',username:'starling'};
+ const group = {id:'team',type:3,recipients:[peer]};
+ const direct = {id:'pair',type:1,recipients:[peer]};
+ const post = 'POST /api/v1/users/@me/channels';
+ const store = r.D.getState();
+ store.addDM(group);
+ const refresh = store.fetchDMs();
+ const inbox = r.take('/api/v1/users/@me/channels');
+ let closed = 0;
+ const props = {recipientId:peer.id,onClose:()=>closed++};
+ hooks.reset();
+ assert.equal(StartDM({...props,recipientId:'me'}),null);
+ hooks.reset();
+ const open = element(StartDM(props),n=>n.props?.children==='Message').props.onClick;
+ const first = open();
+ await open();
+ const request = r.take(post);
+ assert.deepEqual(request.b,{recipient_id:peer.id});
+ assert.deepEqual(r.pending,[]);
+ request.rej(new Error('offline'));
+ await first;
+ assert.equal(closed,0);
+ assert.deepEqual(r.sel(),{g:'A',c:'a-two',dm:false});
+ hooks.reset(hooks.values);
+ assert.match(element(StartDM(props),n=>n.props?.role==='alert').props.children,/Try again/);
+ const retry = open();
+ const concurrent = store.getOrCreateDM(peer.id);
+ r.take(post).res(direct);
+ await retry;
+ assert.equal(await concurrent,direct);
+ inbox.res([group]);
+ await refresh;
+ assert.deepEqual(r.sel(),{g:null,c:null,dm:true});
+ assert.equal(r.D.getState().selectedDMId,direct.id);
+ assert.equal(closed,1);
+ assert.equal(await store.getOrCreateDM(peer.id),direct);
+ assert.equal(r.D.getState().dms.size,2);
+ assert.equal((await import(r.u.users)).useUsersStore.getState().users.get(peer.id).username,'starling');
+ assert.deepEqual(r.pending,[]);
+});
+
+test('DM creation never selects an unexpected recipient or group', async () => {
+ const r = await r2Fixture();
+ for (const [type,id] of [[1,'other'],[3,'peer']]) {
+  const open = r.D.getState().getOrCreateDM('peer');
+  r.take('POST /api/v1/users/@me/channels').res({type,id:'different',recipients:[{id}]});
+  await assert.rejects(open,/Unexpected conversation/);
+ }
+ assert.equal(r.D.getState().dms.size,0);
+ assert.equal(r.D.getState().selectedDMId,null);
+});
+
+test('Refused send unlocks the exact draft and attachment for explicit retry', async () => {
+ const url = compile(`
+  export class ApiClientError extends Error {status=403}
+  export const posts=[];
+  export const api={
+   upload:async()=>({id:'file'}),
+   post:async(path,body)=>{
+    posts.push({path,body});
+    if(posts.length===1) throw new ApiClientError();
+   }
+  };`, 'refused-send');
+ const {posts} = await import(url);
+ const {default:Composer} = await component('MessageInput',{'@/lib/api':url});
+ const file = new File(['example'],'star.txt');
+ const content = '  a line\nand another  ';
+ const {draft,render} = renderComposer(Composer,content,[file]);
+ const send = element(render(),n=>n.props?.children==='Send').props.onClick;
+ await Promise.all([send(),send()]);
+ assert.equal(posts.length,1);
+ assert.equal(draft.sending,false);
+ assert.equal(draft.content,content);
+ assert.deepEqual(draft.files,[file]);
+ const failed = render();
+ assert.match(element(failed,n=>n.props?.role==='alert').props.children,/permission to send/);
+ await element(failed,n=>n.props?.children==='Retry').props.onClick();
+ assert.deepEqual(posts,Array(2).fill({path:'/api/v1/channels/channel/messages',body:{content:content.trim(),attachment_ids:['file']}}));
+ assert.deepEqual(draft,{content:'',files:[],sending:false,error:''});
+});
+
+test('Refused history hides stale rows, exits loading and can retry without a channel switch', async () => {
+ const r = await r2Fixture();
+ const effectsUrl = compile(`
+  export {useState,useCallback,useRef} from ${JSON.stringify(hooksUrl)};
+  export const effects=[];
+  export const useEffect=effect=>effects.push(effect);
+ `, 'history-effects');
+ const {effects} = await import(effectsUrl);
+ const {ApiClientError} = await import(r.fakeApi);
+ const {useMessagesStore} = await import(r.u.messages);
+ useMessagesStore.getState().setMessages('a-two',[{id:'old',author_id:'sample'}]);
+ const {default:History} = await component('MessageList',{
+  react:effectsUrl, '@/lib/api':r.fakeApi,
+  '@/stores/messages':r.wrap('useMessagesStore',r.u.messages),
+  '@/stores/guilds':r.wrap('useGuildsStore',r.u.guilds),
+  '@/stores/members':r.wrap('useMembersStore',r.u.members),
+ },'\nfunction requestAnimationFrame(callback){callback()}');
+ function render(values) {
+  hooks.reset(values);
+  effects.length = 0;
+  return History({channelId:'a-two'});
+ }
+ const path = '/api/v1/channels/a-two/messages';
+ const initial = render([]);
+ assert.match(initial.props.children,/Loading/);
+ const cleanup = effects.map(effect=>effect());
+ r.take(path).rej(Object.assign(new ApiClientError('refused'),{status:403}));
+ await r.flush();
+ const failed = render(hooks.values);
+ assert.match(element(failed,n=>n.props?.role==='alert').props.children,/permission to read/);
+ assert.ok(!nodes(failed).some(n=>n.props?.message || n.props?.children==='No messages yet. Say something!'));
+ cleanup.forEach(stop=>stop?.());
+ element(failed,n=>n.props?.children==='Retry history').props.onClick();
+ const retry = render(hooks.values);
+ assert.match(retry.props.children,/Loading/);
+ effects.forEach(effect=>effect());
+ r.take(path).res([]);
+ await r.flush();
+ assert.match(render(hooks.values).props.children,/No messages yet/);
+ assert.deepEqual(r.pending,[]);
 });
 } catch (error) {
  cleanup();

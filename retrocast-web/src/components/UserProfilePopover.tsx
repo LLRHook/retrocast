@@ -3,6 +3,7 @@ import { api, ApiClientError } from "@/lib/api";
 import { useModeration } from "@/hooks/useModeration";
 import { usePresenceStore } from "@/stores/presence";
 import { useRolesStore } from "@/stores/roles";
+import StartDM from "@/components/StartDM";
 import AvatarView from "@/components/AvatarView";
 import type { Member } from "@/types";
 
@@ -85,7 +86,7 @@ export default function UserProfilePopover({
 
   // Position: try to keep within viewport
   const style: React.CSSProperties = {
-    left: Math.min(x, window.innerWidth - 320),
+    left: Math.max(8, Math.min(x, window.innerWidth - 308)),
     top: Math.max(8, Math.min(y, window.innerHeight - 550)),
     maxHeight: "calc(100vh - 16px)", overflowY: "auto",
   };
@@ -93,7 +94,7 @@ export default function UserProfilePopover({
   return (
     <div
       ref={ref}
-      className="fixed z-50 w-[300px] rounded-lg bg-bg-tertiary shadow-xl"
+      className="fixed z-50 w-[300px] max-w-[calc(100vw-16px)] rounded-lg bg-bg-tertiary shadow-xl"
       style={style}
     >
       {/* Banner area */}
@@ -134,6 +135,12 @@ export default function UserProfilePopover({
           />
           {status === "dnd" ? "Do Not Disturb" : status.charAt(0).toUpperCase() + status.slice(1)}
         </div>
+
+        {!action && moderation.userId && moderation.userId !== member.user_id && (
+          <div className="mb-3">
+            <StartDM recipientId={member.user_id} onClose={onClose} />
+          </div>
+        )}
 
         <div className="border-t border-border pt-3" />
 
