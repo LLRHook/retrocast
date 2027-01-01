@@ -2,9 +2,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/victorivanov/retrocast/internal/models"
 )
 
@@ -199,6 +201,12 @@ func TestMemberRepo_Delete(t *testing.T) {
 	}
 	if got != nil {
 		t.Error("expected nil after Delete")
+	}
+	if err := repo.Delete(ctx, guild.ID, owner.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("repeat delete: %v", err)
+	}
+	if err := repo.Update(ctx, &models.Member{GuildID: guild.ID, UserID: owner.ID}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("update removed member: %v", err)
 	}
 }
 

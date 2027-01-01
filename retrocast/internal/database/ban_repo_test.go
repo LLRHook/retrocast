@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -70,8 +71,8 @@ func TestBanRepo_Create_Duplicate(t *testing.T) {
 	t.Cleanup(func() { _ = repo.Delete(ctx, guild.ID, bannedUser.ID) })
 
 	err := repo.Create(ctx, ban)
-	if err == nil {
-		t.Fatal("expected error for duplicate ban, got nil")
+	if !errors.Is(err, ErrAlreadyBanned) {
+		t.Fatalf("duplicate ban: %v", err)
 	}
 }
 

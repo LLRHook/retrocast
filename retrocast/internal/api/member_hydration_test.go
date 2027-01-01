@@ -60,7 +60,7 @@ func TestL40R2QueryCount(t *testing.T) {
 		e.ServeHTTP(rec, req)
 		sqls := l40R2Tracer.take()
 		t.Logf("L40R2COUNT %s status=%d queries=%d", label, rec.Code, len(sqls))
-		expected := map[string]int{"send-member": 12, "history-member": 9, "typing-member": 7, "send-owner": 7, "history-owner": 4, "getMember-member": 5, "listMembers-member": 4, "listChannels-member": 3, "invitePreview-anon": 3}[label]
+		expected := map[string]int{"send-member": 11, "history-member": 8, "typing-member": 6, "send-owner": 7, "history-owner": 4, "getMember-member": 3, "listMembers-member": 3, "listChannels-member": 2, "invitePreview-anon": 3}[label]
 		if rec.Code < 200 || rec.Code >= 300 || len(sqls) != expected {
 			t.Fatalf("%s status=%d queries=%d want=%d", label, rec.Code, len(sqls), expected)
 		}
@@ -100,8 +100,8 @@ func TestL40R2QueryCount(t *testing.T) {
 	}
 	sqls := l40R2Tracer.take()
 	t.Logf("L40R2COUNT gateway-visibility status=allowed queries=%d", len(sqls))
-	if len(sqls) != 6 {
-		t.Fatalf("gateway visibility queries=%d want base 6", len(sqls))
+	if len(sqls) != 5 {
+		t.Fatalf("gateway visibility queries=%d want base 5", len(sqls))
 	}
 	for _, sql := range sqls {
 		if strings.Contains(sql, "FROM users WHERE id = ANY") {

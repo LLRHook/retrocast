@@ -345,6 +345,20 @@ func (m *mockMemberRepo) RemoveRole(ctx context.Context, guildID, userID, roleID
 	return nil
 }
 
+func (m *mockMemberRepo) ApplyRoleChanges(ctx context.Context, guildID, userID int64, add, remove []int64) error {
+	for _, id := range remove {
+		if err := m.RemoveRole(ctx, guildID, userID, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range add {
+		if err := m.AddRole(ctx, guildID, userID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // mockMessageRepo implements database.MessageRepository.
 type mockMessageRepo struct {
 	CreateFn         func(ctx context.Context, msg *models.Message) error

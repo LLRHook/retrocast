@@ -50,6 +50,7 @@ type MemberRepository interface {
 	Delete(ctx context.Context, guildID, userID int64) error
 	AddRole(ctx context.Context, guildID, userID, roleID int64) error
 	RemoveRole(ctx context.Context, guildID, userID, roleID int64) error
+	ApplyRoleChanges(ctx context.Context, guildID, userID int64, add, remove []int64) error
 }
 
 type MessageRepository interface {

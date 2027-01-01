@@ -91,6 +91,7 @@ func (s *BanService) BanMember(ctx context.Context, guildID, callerID, targetUse
 		CreatedAt: time.Now(),
 	}
 
+	var removed bool
 	err := database.InTransaction(ctx, s.bans, func(ctx context.Context) error {
 		if err := database.LockGuildForModeration(ctx, s.bans, guildID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -104,21 +105,31 @@ func (s *BanService) BanMember(ctx context.Context, guildID, callerID, targetUse
 		if err := check(ctx); err != nil {
 			return err
 		}
-		if err := s.members.Delete(ctx, guildID, targetUserID); err != nil {
+		// Banning users who are not currently members is supported.
+		err := s.members.Delete(ctx, guildID, targetUserID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		removed = err == nil
 		return s.bans.Create(ctx, ban)
 	})
 	if err != nil {
+		if errors.Is(err, database.ErrAlreadyBanned) {
+			return Conflict("ALREADY_BANNED", "user is already banned")
+		}
 		var se *ServiceError
 		if errors.As(err, &se) {
 			return se
 		}
 		return Internal("INTERNAL", "internal server error")
 	}
-	s.gateway.UnsubscribeFromGuild(targetUserID, guildID)
-
+	if removed {
+		s.gateway.UnsubscribeFromGuild(targetUserID, guildID)
+	}
 	s.gateway.DispatchToGuild(guildID, gateway.EventGuildBanAdd, ban)
+	if !removed {
+		return nil
+	}
 	s.gateway.DispatchToGuild(guildID, gateway.EventGuildMemberRemove, map[string]any{"guild_id": strconv.FormatInt(guildID, 10), "user_id": strconv.FormatInt(targetUserID, 10)})
 	s.gateway.DispatchToUser(targetUserID, gateway.EventGuildDelete, map[string]any{"id": strconv.FormatInt(guildID, 10)})
 

@@ -199,6 +199,10 @@ func (p *PermissionChecker) RequireGrantPermissions(ctx context.Context, guildID
 	if err != nil {
 		return err
 	}
+	return checkGrantPermissions(base, bits)
+}
+
+func checkGrantPermissions(base permissions.Permission, bits int64) error {
 	if base.Has(permissions.PermAdministrator) {
 		return nil
 	}

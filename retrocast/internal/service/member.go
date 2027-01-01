@@ -3,8 +3,9 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/jackc/pgx/v5"
 	"strconv"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/victorivanov/retrocast/internal/database"
 	"github.com/victorivanov/retrocast/internal/gateway"
@@ -98,6 +99,12 @@ func (s *MemberService) GetMember(ctx context.Context, guildID, callerID, target
 
 // UpdateSelf updates the caller's own member profile (nickname).
 func (s *MemberService) UpdateSelf(ctx context.Context, guildID, userID int64, nickname *string) (*models.Member, error) {
+	return s.editMember(ctx, guildID, userID, false, func(ctx context.Context) (*models.Member, error) {
+		return s.updateSelf(ctx, guildID, userID, nickname)
+	})
+}
+
+func (s *MemberService) updateSelf(ctx context.Context, guildID, userID int64, nickname *string) (*models.Member, error) {
 	member, err := s.members.GetByGuildAndUser(ctx, guildID, userID)
 	if err != nil {
 		return nil, Internal("INTERNAL", "internal server error")
@@ -118,18 +125,60 @@ func (s *MemberService) UpdateSelf(ctx context.Context, guildID, userID int64, n
 	}
 
 	if err := s.members.Update(ctx, member); err != nil {
-		return nil, Internal("INTERNAL", "internal server error")
+		return nil, err
 	}
 
-	if err := s.members.HydrateUsers(ctx, []*models.Member{member}); err != nil {
+	return member, nil
+}
+
+// UpdateMember updates another member's nickname and/or roles.
+func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, targetUserID int64, nickname *string, roleIDs *[]int64) (*models.Member, error) {
+	return s.editMember(ctx, guildID, targetUserID, roleIDs != nil, func(ctx context.Context) (*models.Member, error) {
+		return s.updateMember(ctx, guildID, callerID, targetUserID, nickname, roleIDs)
+	})
+}
+
+// The member, roles and user projection must succeed together. Follow the
+// moderation lock order for role edits. Nickname changes only lock one member.
+func (s *MemberService) editMember(ctx context.Context, guildID, userID int64, changingRoles bool, save func(context.Context) (*models.Member, error)) (*models.Member, error) {
+	var member *models.Member
+	err := database.InTransaction(ctx, s.guilds, func(ctx context.Context) error {
+		if changingRoles {
+			if err := database.LockGuildForModeration(ctx, s.guilds, guildID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return NotFound("NOT_FOUND", "guild not found")
+				}
+				return err
+			}
+		}
+		if err := database.LockMemberForModeration(ctx, s.guilds, guildID, userID); err != nil {
+			return err
+		}
+		var err error
+		member, err = save(ctx)
+		if err != nil {
+			return err
+		}
+		if member == nil {
+			return pgx.ErrNoRows
+		}
+		return s.members.HydrateUsers(ctx, []*models.Member{member})
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, NotFound("NOT_FOUND", "member not found")
+		}
+		var se *ServiceError
+		if errors.As(err, &se) {
+			return nil, se
+		}
 		return nil, Internal("INTERNAL", "internal server error")
 	}
 	s.gateway.DispatchToGuild(guildID, gateway.EventGuildMemberUpdate, member)
 	return member, nil
 }
 
-// UpdateMember updates another member's nickname and/or roles.
-func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, targetUserID int64, nickname *string, roleIDs *[]int64) (*models.Member, error) {
+func (s *MemberService) updateMember(ctx context.Context, guildID, callerID, targetUserID int64, nickname *string, roleIDs *[]int64) (*models.Member, error) {
 	if nickname != nil {
 		if err := s.perms.RequireGuildPermission(ctx, guildID, callerID, int64(permissions.PermManageNicknames)); err != nil {
 			return nil, err
@@ -152,7 +201,7 @@ func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, tar
 	if nickname != nil && len(*nickname) > 32 {
 		return nil, BadRequest("INVALID_NICKNAME", "nickname must be 32 characters or fewer")
 	}
-	var current, requested map[int64]bool
+	var add, remove []int64
 
 	if roleIDs != nil {
 		guildRoles, err := s.roles.GetByGuildID(ctx, guildID)
@@ -175,28 +224,44 @@ func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, tar
 		if err != nil {
 			return nil, err
 		}
-		requested = make(map[int64]bool)
+		requested := make(map[int64]bool, len(*roleIDs))
 		for _, id := range *roleIDs {
 			if !validRoles[id] {
 				return nil, BadRequest("INVALID_ROLE", "invalid role ID")
 			}
 			requested[id] = true
 		}
-		current = make(map[int64]bool)
+		current := make(map[int64]bool, len(member.Roles))
 		for _, id := range member.Roles {
 			if validRoles[id] {
 				current[id] = true
 			}
 		}
+		// Check every changed role against the same caller permissions.
+		// Both the grant limit and hierarchy apply to removals and additions.
+		var base permissions.Permission
+		loaded := false
 		for _, role := range guildRoles {
-			if !role.IsDefault && current[role.ID] != requested[role.ID] {
-				if err := s.perms.RequireGrantPermissions(ctx, guildID, callerID, role.Permissions); err != nil {
+			if role.IsDefault || current[role.ID] == requested[role.ID] {
+				continue
+			}
+			if !loaded {
+				base, err = s.perms.GuildBasePermissions(ctx, guildID, callerID)
+				if err != nil {
 					return nil, err
 				}
+				loaded = true
 			}
-
-			if !isOwner && current[role.ID] != requested[role.ID] && role.Position >= highest {
+			if err := checkGrantPermissions(base, role.Permissions); err != nil {
+				return nil, err
+			}
+			if !isOwner && role.Position >= highest {
 				return nil, RoleHierarchyError("cannot change a role at or above your highest role")
+			}
+			if requested[role.ID] {
+				add = append(add, role.ID)
+			} else {
+				remove = append(remove, role.ID)
 			}
 		}
 	}
@@ -208,24 +273,13 @@ func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, tar
 			member.Nickname = nickname
 		}
 		if err := s.members.Update(ctx, member); err != nil {
-			return nil, Internal("INTERNAL", "internal server error")
+			return nil, err
 		}
 	}
 
 	if roleIDs != nil {
-		for roleID := range current {
-			if !requested[roleID] {
-				if err := s.members.RemoveRole(ctx, guildID, targetUserID, roleID); err != nil {
-					return nil, Internal("INTERNAL", "internal server error")
-				}
-			}
-		}
-		for roleID := range requested {
-			if !current[roleID] {
-				if err := s.members.AddRole(ctx, guildID, targetUserID, roleID); err != nil {
-					return nil, Internal("INTERNAL", "internal server error")
-				}
-			}
+		if err := s.members.ApplyRoleChanges(ctx, guildID, targetUserID, add, remove); err != nil {
+			return nil, err
 		}
 
 		member, err = s.members.GetByGuildAndUser(ctx, guildID, targetUserID)
@@ -234,10 +288,6 @@ func (s *MemberService) UpdateMember(ctx context.Context, guildID, callerID, tar
 		}
 	}
 
-	if err := s.members.HydrateUsers(ctx, []*models.Member{member}); err != nil {
-		return nil, Internal("INTERNAL", "internal server error")
-	}
-	s.gateway.DispatchToGuild(guildID, gateway.EventGuildMemberUpdate, member)
 	return member, nil
 }
 
@@ -304,7 +354,11 @@ func (s *MemberService) KickMember(ctx context.Context, guildID, callerID, targe
 		if err := check(ctx); err != nil {
 			return err
 		}
-		return s.members.Delete(ctx, guildID, targetUserID)
+		err := s.members.Delete(ctx, guildID, targetUserID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NotFound("NOT_FOUND", "member not found")
+		}
+		return err
 	})
 	if err != nil {
 		var se *ServiceError
@@ -339,6 +393,9 @@ func (s *MemberService) LeaveGuild(ctx context.Context, guildID, userID int64) e
 	}
 
 	if err := s.members.Delete(ctx, guildID, userID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NotFound("NOT_FOUND", "you are not a member of this guild")
+		}
 		return Internal("INTERNAL", "internal server error")
 	}
 

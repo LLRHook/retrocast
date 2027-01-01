@@ -71,6 +71,10 @@ func (s *stubMemberRepo) RemoveRole(context.Context, int64, int64, int64) error 
 	return nil
 }
 
+func (s *stubMemberRepo) ApplyRoleChanges(context.Context, int64, int64, []int64, []int64) error {
+	return nil
+}
+
 type stubRoleRepo struct{ roles []models.Role }
 
 func (s *stubRoleRepo) Create(context.Context, *models.Role) error           { return nil }

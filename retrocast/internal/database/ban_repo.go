@@ -2,11 +2,14 @@ package database
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/victorivanov/retrocast/internal/models"
 )
+
+var ErrAlreadyBanned = errors.New("user already banned")
 
 type banRepo struct {
 	pool *pgxpool.Pool
@@ -17,11 +20,15 @@ func NewBanRepository(pool *pgxpool.Pool) BanRepository {
 }
 
 func (r *banRepo) Create(ctx context.Context, ban *models.Ban) error {
-	_, err := queryDB(ctx, r.pool).Exec(ctx,
+	result, err := queryDB(ctx, r.pool).Exec(ctx,
 		`INSERT INTO bans (guild_id, user_id, reason, created_by, created_at)
-		 VALUES ($1, $2, $3, $4, $5)`,
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (guild_id, user_id) DO NOTHING`,
 		ban.GuildID, ban.UserID, ban.Reason, ban.CreatedBy, ban.CreatedAt,
 	)
+	if err == nil && result.RowsAffected() == 0 {
+		return ErrAlreadyBanned
+	}
 	return err
 }
 
