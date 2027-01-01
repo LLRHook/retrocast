@@ -60,7 +60,7 @@ func TestL40R2QueryCount(t *testing.T) {
 		e.ServeHTTP(rec, req)
 		sqls := l40R2Tracer.take()
 		t.Logf("L40R2COUNT %s status=%d queries=%d", label, rec.Code, len(sqls))
-		expected := map[string]int{"send-member": 12, "history-member": 9, "typing-member": 7, "send-owner": 7, "history-owner": 4, "getMember-member": 5, "listMembers-member": 6, "listChannels-member": 3, "invitePreview-anon": 5}[label]
+		expected := map[string]int{"send-member": 12, "history-member": 9, "typing-member": 7, "send-owner": 7, "history-owner": 4, "getMember-member": 5, "listMembers-member": 4, "listChannels-member": 3, "invitePreview-anon": 5}[label]
 		if rec.Code < 200 || rec.Code >= 300 || len(sqls) != expected {
 			t.Fatalf("%s status=%d queries=%d want=%d", label, rec.Code, len(sqls), expected)
 		}

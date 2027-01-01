@@ -108,11 +108,8 @@ func main() {
 
 	// --- Services ---
 
-	permChecker := service.NewPermissionChecker(guilds, members, roles, overrides)
-	gwManager.SetPermissionChecker(gateway.PermissionCheckerFunc(func(ctx context.Context, guildID, channelID, userID int64, perm permissions.Permission) error {
-		err := permChecker.RequireChannelPermission(ctx, guildID, channelID, userID, perm)
-		return gatewayPermissionResult(err)
-	}))
+	permChecker := newPermissionChecker(guilds, members, roles, overrides, channels)
+	gwManager.SetPermissionChecker(newGatewayPermissionChecker(permChecker))
 
 	authSvc := service.NewAuthService(users, tokenSvc, rdb, sf)
 	userSvc := service.NewUserService(users)
@@ -218,6 +215,27 @@ func main() {
 		slog.Error("shutdown error", "error", err)
 		os.Exit(1)
 	}
+}
+
+// newPermissionChecker wires channel-existence verification so deleted private
+// channels fail closed instead of falling back to guild base permissions.
+func newPermissionChecker(
+	guilds database.GuildRepository,
+	members database.MemberRepository,
+	roles database.RoleRepository,
+	overrides database.ChannelOverrideRepository,
+	channels database.ChannelRepository,
+) *service.PermissionChecker {
+	pc := service.NewPermissionChecker(guilds, members, roles, overrides)
+	pc.SetChannelRepository(channels)
+	return pc
+}
+
+func newGatewayPermissionChecker(permChecker *service.PermissionChecker) gateway.PermissionCheckerFunc {
+	return gateway.PermissionCheckerFunc(func(ctx context.Context, guildID, channelID, userID int64, perm permissions.Permission) error {
+		err := permChecker.RequireChannelPermission(ctx, guildID, channelID, userID, perm)
+		return gatewayPermissionResult(err)
+	})
 }
 
 // gatewayPermissionResult distinguishes authorization denials from lookup failures.

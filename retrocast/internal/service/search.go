@@ -56,7 +56,7 @@ func (s *SearchService) SearchMessages(ctx context.Context, guildID, userID int6
 		allowed, checked := access[message.ChannelID]
 		if !checked {
 			err := s.perms.RequireChannelPermission(ctx, guildID, message.ChannelID, userID, permissions.PermViewChannel|permissions.PermReadMessageHistory)
-			if err != nil && !errors.Is(err, ErrForbidden) {
+			if err != nil && !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrNotFound) {
 				return nil, err
 			}
 			allowed = err == nil

@@ -118,3 +118,59 @@ func TestSessionRedisDeadlinesOnSilentConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestGetPresences_BatchedMGET(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client, err := NewClient("redis://" + mr.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+	ids := make([]int64, 25)
+	for i := range ids {
+		ids[i] = int64(1000 + i)
+		if i%5 != 0 {
+			status := "online"
+			if i%3 == 0 {
+				status = "idle"
+			}
+			if err := client.SetPresence(ctx, ids[i], status); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	before := mr.Server().TotalCommands()
+	got, err := client.GetPresences(ctx, ids)
+	after := mr.Server().TotalCommands()
+	if err != nil {
+		t.Fatalf("GetPresences: %v", err)
+	}
+	if cmds := after - before; cmds != 1 {
+		t.Fatalf("expected 1 Redis command (MGET), got %d", cmds)
+	}
+	if len(got) != 20 {
+		t.Fatalf("expected 20 present statuses, got %d", len(got))
+	}
+	for i, uid := range ids {
+		if i%5 == 0 {
+			if _, ok := got[uid]; ok {
+				t.Fatalf("missing user %d unexpectedly present", uid)
+			}
+			continue
+		}
+		want := "online"
+		if i%3 == 0 {
+			want = "idle"
+		}
+		if got[uid] != want {
+			t.Fatalf("user %d status = %q, want %q", uid, got[uid], want)
+		}
+	}
+	empty, err := client.GetPresences(ctx, nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty input: got=%v err=%v", empty, err)
+	}
+}

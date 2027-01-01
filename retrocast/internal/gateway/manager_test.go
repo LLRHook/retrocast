@@ -80,14 +80,7 @@ func fakeConn(m *Manager, userID int64, sessionID string) *Connection {
 	c.lastHeartbeat.Store(time.Now().UnixMilli())
 
 	// Register the connection in the manager.
-	m.mu.Lock()
-	if m.connections[userID] == nil {
-		m.connections[userID] = make(map[*Connection]bool)
-	}
-	m.connections[userID][c] = true
-	m.sessions[sessionID] = c
-	c.guildIDs = make(map[int64]bool)
-	m.mu.Unlock()
+	m.register(c)
 
 	return c
 }

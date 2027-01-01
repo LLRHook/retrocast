@@ -18,11 +18,14 @@ import (
 )
 
 type visibilityChecker struct {
+	mu    sync.Mutex
 	allow map[int64]bool
 	calls int
 }
 
 func (p *visibilityChecker) RequireChannelPermission(_ context.Context, _, _, uid int64, _ permissions.Permission) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.calls++
 	if p.allow[uid] {
 		return nil
