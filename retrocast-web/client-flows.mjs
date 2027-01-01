@@ -1,12 +1,13 @@
 // Optional offline browser regression. Run from retrocast-web with playwright-core
 // (or PLAYWRIGHT_CORE_PATH) and its Chromium installed. No app server is used.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { build } from 'vite';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core');
+if (process.env.PROOF_DIR) mkdirSync(process.env.PROOF_DIR, { recursive: true });
 const origin = 'https://fixture.invalid';
 const people = [
   { id: '101', username: 'lark', display_name: 'Lark Finch' },
@@ -63,12 +64,37 @@ const assets = new Map(bundle.output.map(file => ['/' + file.fileName, file]));
 const markdown = bundle.output.find(file => file.type === 'chunk' && file.isDynamicEntry
   && file.facadeModuleId?.endsWith('MarkdownContent.tsx'));
 assert.ok(markdown, 'Formatting should load on demand');
+const dialogs = new Map();
+for (const name of ['GuildSettingsModal','ChannelModal','InviteModal','UserSettingsModal']) {
+  const chunk = bundle.output.find(file => file.type === 'chunk' && file.isDynamicEntry
+    && file.facadeModuleId?.endsWith('/' + name + '.tsx'));
+  assert.ok(chunk, name + ' should load on demand');
+  dialogs.set('/' + chunk.fileName,name);
+}
+const settingsPath = [...dialogs.keys()].find(path => dialogs.get(path) === 'GuildSettingsModal');
 const browser = await chromium.launch({args:['--disable-background-networking', '--renderer-process-limit=2']});
 const errors = [];
 const conversation = [];
 const button = (page, name) => page.getByRole('button', {name, exact: typeof name === 'string'});
 const doubleClick = locator => locator.evaluate(el => { el.click(); el.click(); });
 const draft = '  Our fictional\nsketch  ';
+
+// Measure completed JS and CSS responses in the current navigation. Intercepted
+// fixture responses are uncompressed. Check each size against the served bytes.
+async function loadedAssets(page, stage) {
+  const resources = await page.evaluate(() => performance.getEntriesByType('resource')
+    .filter(entry => /\.(js|css)$/.test(entry.name))
+    .map(entry => ({path:new URL(entry.name).pathname, bytes:entry.decodedBodySize})));
+  let bytes = 0;
+  for (const resource of resources) {
+    const asset = assets.get(resource.path);
+    assert.equal(resource.bytes, Buffer.byteLength(asset.code ?? asset.source));
+    bytes += resource.bytes;
+  }
+  assert.ok(resources.some(r => r.path.endsWith('.js')));
+  assert.ok(resources.some(r => r.path.endsWith('.css')));
+  console.log(stage, JSON.stringify({bytes, resources}));
+}
 
 async function proof(page, name) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -86,7 +112,7 @@ async function client(mobile) {
   context.setDefaultTimeout(5000);
   const me = people[Number(mobile)];
   const peer = people[Number(!mobile)];
-  const calls = {recipients:[], sends:[], history:[], formatting:0, denyHistory:false, holdSend:null, holdHistory:null};
+  const calls = {recipients:[], sends:[], history:[], formatting:0, dialogs:[], denyHistory:false, holdSend:null, holdHistory:null};
   await context.route('**/*', async route => {
     const req = route.request();
     const url = new URL(req.url());
@@ -98,6 +124,13 @@ async function client(mobile) {
     }}});
     if (url.origin === origin) {
       const asset = assets.get(path === '/' ? '/index.html' : path);
+      if (dialogs.has(path)) {
+        calls.dialogs.push(dialogs.get(path));
+        if (path === settingsPath) {
+          if (calls.failSettings) return fail(503);
+          if (calls.holdSettings) await calls.holdSettings;
+        }
+      }
       if (asset === markdown) calls.formatting++;
       if (asset) return route.fulfill({
         contentType:path === '/' ? 'text/html' : path.endsWith('.css') ? 'text/css' : 'text/javascript',
@@ -106,6 +139,7 @@ async function client(mobile) {
       if (path === '/vite.svg') return route.fulfill({status:204});
       if (key === 'GET /api/v1/users/@me/guilds') return data([{id:'10',name:'Sketch Club',owner_id:'150'}]);
       if (key === 'GET /api/v1/guilds/10/channels') return data(channels);
+      if (key === 'GET /api/v1/guilds/10/invites') return data([]);
       if (key === 'GET /api/v1/guilds/10/roles') return data([]);
       if (key === 'GET /api/v1/guilds/10/members/' + me.id) return data(members.find(m=>m.user_id === me.id));
       if (key === 'GET /api/v1/guilds/10/members') return data(members);
@@ -199,6 +233,7 @@ try {
   assert.equal(await menu.getAttribute('aria-expanded'),'false');
   assert.deepEqual(mobile.calls.recipients,[{recipient_id:mobile.peer.id}]);
   assert.equal(mobile.calls.history.at(-1),dm.id);
+  await loadedAssets(phone,'plain');
   await proof(phone,'mobile-conversation');
   await menu.tap();
   await button(phone,'New message').tap();
@@ -300,8 +335,66 @@ try {
   await pick.tap();
   await phone.locator('strong').filter({hasText:'the second page'}).waitFor();
   await phone.locator('a[href="https://example.test/notes"]').waitFor();
+  await loadedAssets(phone,'formatted');
   assert.equal(mobile.calls.formatting,1);
   console.log('PASS plain text fetched no Markdown code. Bold and link messages shared one deferred load.');
+  // Visit the server only after both plain and formatted DM history have rendered.
+  assert.deepEqual(mobile.calls.dialogs,[]);
+  assert.deepEqual(calls.dialogs,[]);
+  await page.getByTitle('Sketch Club').click();
+  const compose = page.getByPlaceholder('Message #general');
+  await compose.fill(draft);
+  const settings = page.getByTitle('Server Settings');
+  const heading = name => page.getByRole('heading',{name,exact:true});
+  const gate = Promise.withResolvers();
+  calls.holdSettings = gate.promise;
+  const startedSettings = page.waitForRequest(req => req.url().endsWith(settingsPath));
+  await settings.click();
+  await startedSettings;
+  await page.getByText('Loading…',{exact:true}).waitFor();
+  await button(page,'Close').click();
+  const done = page.waitForResponse(r => r.url().endsWith(settingsPath));
+  gate.resolve();
+  await done;
+  assert.equal(await heading('Server Settings').count(),0);
+  assert.equal(await compose.inputValue(),draft);
+  await settings.click();
+  await heading('Server Settings').waitFor();
+  await button(page,'Roles').click();
+  await page.getByText('No roles yet').waitFor();
+  await button(page,'Close').click();
+  assert.deepEqual(calls.dialogs,['GuildSettingsModal']);
+  await button(page,'Create Channel').click();
+  await heading('Create Channel').waitFor();
+  await button(page,'Cancel').click();
+  await button(page,'general').hover();
+  await page.getByTitle('Edit channel').first().click();
+  await heading('Edit Channel').waitFor();
+  await button(page,'Cancel').click();
+  await page.getByTitle('Invite People').click();
+  await page.getByText(/No active invites/).waitFor();
+  await button(page,'Done').click();
+  await page.getByTitle('User Settings').click();
+  await heading('User Settings').waitFor();
+  await button(page,'Close').click();
+  assert.equal(await compose.inputValue(),draft);
+  assert.deepEqual(calls.dialogs,['GuildSettingsModal','ChannelModal','InviteModal','UserSettingsModal']);
+  await loadedAssets(page,'all dialogs without formatting');
+  console.log('PASS each dialog fetched on first use, one channel chunk for create/edit, draft survives dismissal');
+
+  const phoneInput = phone.getByPlaceholder('Message this channel');
+  await phoneInput.fill(draft);
+  mobile.calls.failSettings = true;
+  await menu.tap();
+  await phone.getByTitle('Sketch Club').tap();
+  await menu.tap();
+  await phone.getByTitle('Server Settings').tap();
+  await phone.getByText(/load this dialog/).waitFor();
+  await button(phone,'Close').tap();
+  await phone.getByTitle('Direct Messages').tap();
+  await button(phone,/Lark Finch/).tap();
+  assert.equal(await phoneInput.inputValue(),draft);
+  console.log('PASS failed settings chunk stays local, chat and DM draft remain usable');
   assert.deepEqual(errors,[]);
   console.log('PASS two isolated Chromium contexts, no unexpected requests, sockets or page errors');
 } finally {

@@ -1,15 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { useGuildsStore } from "@/stores/guilds";
 import { useChannelsStore } from "@/stores/channels";
 import { useDMsStore } from "@/stores/dms";
 import { useAuthStore } from "@/stores/auth";
 import StartDM from "@/components/StartDM";
 import AvatarView from "@/components/AvatarView";
-import InviteModal from "@/components/InviteModal";
-import GuildSettingsModal from "@/components/GuildSettingsModal";
-import ChannelModal from "@/components/ChannelModal";
-import UserSettingsModal from "@/components/UserSettingsModal";
 import type { Channel } from "@/types";
+
+// Keep the management screens (including roles and bans) off the chat path.
+// Scope loading and failure to the open dialog so the chat stays mounted.
+function deferredModal<P extends { onClose: () => void }>(
+  load: () => Promise<{ default: ComponentType<P> }>,
+) {
+  return function DeferredModal(props: P) {
+    const [Modal, setModal] = useState<ComponentType<P> | null>(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+      let active = true;
+      load().then(
+        module => { if (active) setModal(() => module.default); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, []);
+
+    if (Modal) return <Modal {...props} />;
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70">
+        <div className="rounded-lg bg-bg-primary p-6 text-sm text-text-primary">
+          {failed ? (
+            <p role="alert">Couldn’t load this dialog. Your chat is still available.</p>
+          ) : (
+            <p role="status">Loading…</p>
+          )}
+          <button className="mt-4 rounded bg-accent px-4 py-2 text-white" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  };
+}
+
+const InviteModal = deferredModal(() => import("./InviteModal"));
+const GuildSettingsModal = deferredModal(() => import("./GuildSettingsModal"));
+const ChannelModal = deferredModal(() => import("./ChannelModal"));
+const UserSettingsModal = deferredModal(() => import("./UserSettingsModal"));
 
 const CHANNEL_TYPE_VOICE = 2;
 const CHANNEL_TYPE_CATEGORY = 4;
