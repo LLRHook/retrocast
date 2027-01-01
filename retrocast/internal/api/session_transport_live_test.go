@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/victorivanov/retrocast/internal/auth"
 	redisclient "github.com/victorivanov/retrocast/internal/redis"
@@ -24,9 +25,16 @@ func TestSessionTransportLive(t *testing.T) {
 	}
 	direct := goredis.NewClient(opts)
 	defer func() { _ = direct.Close() }()
-	defer direct.Del(context.Background(), "refresh:l28-transport-fixture")
 	for _, operation := range []string{"refresh", "logout"} {
 		t.Run(operation, func(t *testing.T) {
+			uid := time.Now().UnixNano()
+			fixture := fmt.Sprintf("l28-transport-%s-%d", operation, uid)
+			key := "refresh:" + fixture
+			t.Cleanup(func() {
+				if err := direct.Del(context.Background(), key).Err(); err != nil {
+					t.Errorf("cleaning up transport fixture: %v", err)
+				}
+			})
 			rc, err := redisclient.NewClient(url)
 			if err != nil {
 				t.Fatal(err)
@@ -34,7 +42,8 @@ func TestSessionTransportLive(t *testing.T) {
 			defer func() { _ = rc.Close() }()
 			h := NewAuthHandler(service.NewAuthService(nil, auth.NewTokenService("l28-session-fixture"), rc, nil))
 			invoke := func() int {
-				c, rec := newTestContext(http.MethodPost, "/api/v1/auth/"+operation, strings.NewReader(`{"refresh_token":"l28-transport-fixture"}`))
+				body := fmt.Sprintf(`{"refresh_token":%q}`, fixture)
+				c, rec := newTestContext(http.MethodPost, "/api/v1/auth/"+operation, strings.NewReader(body))
 				if operation == "refresh" {
 					err = h.Refresh(c)
 				} else {
@@ -59,10 +68,16 @@ func TestSessionTransportLive(t *testing.T) {
 			if status := invoke(); status != 401 {
 				t.Fatalf("invalid token status %d", status)
 			}
-			if err := rc.StoreRefreshToken(context.Background(), "l28-transport-fixture", 25, time.Minute); err != nil {
+			if err := rc.StoreRefreshToken(context.Background(), fixture, uid, time.Minute); err != nil {
 				t.Fatal(err)
 			}
-			silent := newSilentRedisAt(t, opts.Addr)
+			// Both clients must see the fixture in the URL-selected database.
+			if n, err := direct.Exists(context.Background(), key).Result(); err != nil || n != 1 {
+				t.Fatalf("fixture in database %d: count=%d, error=%v", opts.DB, n, err)
+			}
+			// Simulate an unresponsive connection locally. Never forward a
+			// configured server's credentials through the test listener.
+			silent := newSilentRedisDB(t, opts.DB)
 			h = NewAuthHandler(service.NewAuthService(nil, auth.NewTokenService("l28-session-fixture"), silent, nil))
 			start := time.Now()
 			if status := invoke(); status != 503 {

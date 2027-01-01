@@ -29,6 +29,7 @@ func NewClient(redisURL string) (*Client, error) {
 	defer cancel()
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
+		_ = rdb.Close()
 		return nil, fmt.Errorf("connecting to redis: %w", err)
 	}
 	return &Client{rdb: rdb}, nil

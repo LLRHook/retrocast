@@ -1,9 +1,12 @@
-FROM golang:1.26.11-alpine AS builder
+# syntax=docker/dockerfile:1
+FROM golang:1.26.12-alpine3.24 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
-RUN go mod download
+ENV GOTOOLCHAIN=local
+RUN go mod download && go mod verify
 COPY . .
-RUN CGO_ENABLED=0 go build -o retrocast ./cmd/retrocast
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -mod=readonly -o retrocast ./cmd/retrocast
 
 FROM alpine:3.24
 RUN apk add --no-cache ca-certificates curl \
