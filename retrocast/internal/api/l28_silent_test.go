@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"github.com/alicebob/miniredis/v2"
 	redisclient "github.com/victorivanov/retrocast/internal/redis"
 	"io"
@@ -12,10 +13,12 @@ import (
 
 func newSilentRedis(t *testing.T) *redisclient.Client {
 	t.Helper()
-	return newSilentRedisAt(t, miniredis.RunT(t).Addr())
+	return newSilentRedisDB(t, 0)
 }
 
-func newSilentRedisAt(t *testing.T, upstreamAddr string) *redisclient.Client {
+func newSilentRedisDB(t *testing.T, db int) *redisclient.Client {
+	t.Helper()
+	upstreamAddr := miniredis.RunT(t).Addr()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +62,7 @@ func newSilentRedisAt(t *testing.T, upstreamAddr string) *redisclient.Client {
 		}
 	})
 	t.Cleanup(func() { _ = listener.Close(); close(release); workers.Wait() })
-	client, err := redisclient.NewClient("redis://" + listener.Addr().String())
+	client, err := redisclient.NewClient(fmt.Sprintf("redis://%s/%d", listener.Addr(), db))
 	if err != nil {
 		t.Fatal(err)
 	}

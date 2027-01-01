@@ -60,7 +60,7 @@ func TestL40R2QueryCount(t *testing.T) {
 		e.ServeHTTP(rec, req)
 		sqls := l40R2Tracer.take()
 		t.Logf("L40R2COUNT %s status=%d queries=%d", label, rec.Code, len(sqls))
-		expected := map[string]int{"send-member": 12, "history-member": 9, "typing-member": 7, "send-owner": 7, "history-owner": 4, "getMember-member": 5, "listMembers-member": 6, "listChannels-member": 3, "invitePreview-anon": 5}[label]
+		expected := map[string]int{"send-member": 12, "history-member": 9, "typing-member": 7, "send-owner": 7, "history-owner": 4, "getMember-member": 5, "listMembers-member": 4, "listChannels-member": 3, "invitePreview-anon": 3}[label]
 		if rec.Code < 200 || rec.Code >= 300 || len(sqls) != expected {
 			t.Fatalf("%s status=%d queries=%d want=%d", label, rec.Code, len(sqls), expected)
 		}
@@ -109,6 +109,48 @@ func TestL40R2QueryCount(t *testing.T) {
 		}
 	}
 
+}
+
+func TestInvitePreviewCountsEveryMemberWithoutLoadingRoles(t *testing.T) {
+	tracer := &l40R2CountTracer{}
+	e, _, pool := pilotContractServerWithTracer(t, tracer)
+	// The pilot starts with two members in each of two guilds. The old
+	// preview materialized up to 10,000 members and their roles.
+	_, err := pool.Exec(context.Background(), `
+		WITH added AS (
+			INSERT INTO users (id, username, display_name, password_hash)
+			SELECT id, 'visitor' || id, 'Visitor', 'fixture'
+			FROM generate_series(1001, 11000) AS id
+			RETURNING id
+		)
+		INSERT INTO members (guild_id, user_id) SELECT 1, id FROM added`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tracer.take()
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/invites/pilot", nil))
+	var invite service.InviteInfo
+	if err := decodeResponse(rec, &invite); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 200 || invite.GuildID != 1 || invite.MemberCount != 10002 {
+		t.Fatalf("status=%d guild=%d count=%d, want 200, 1, 10002", rec.Code, invite.GuildID, invite.MemberCount)
+	}
+	sqls := tracer.take()
+	countQueries := 0
+	for _, sql := range sqls {
+		if strings.Contains(sql, "member_roles") {
+			t.Fatal("invite preview loaded member roles")
+		}
+		if strings.Contains(strings.ToLower(sql), "count(*) from members") {
+			countQueries++
+		}
+	}
+	if len(sqls) != 3 || countQueries != 1 {
+		t.Fatalf("queries=%d, count queries=%d, want 3 and 1", len(sqls), countQueries)
+	}
 }
 
 type failingMemberHydrator struct{ database.MemberRepository }

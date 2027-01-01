@@ -46,12 +46,30 @@ func (r *memberRepo) GetByGuildAndUser(ctx context.Context, guildID, userID int6
 	return m, nil
 }
 
+func (r *memberRepo) CountByGuildID(ctx context.Context, guildID int64) (int, error) {
+	var count int
+	err := queryDB(ctx, r.pool).QueryRow(ctx,
+		`SELECT count(*) FROM members WHERE guild_id = $1`, guildID,
+	).Scan(&count)
+	return count, err
+}
+
 func (r *memberRepo) GetByGuildID(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error) {
+	// Page members before looking up roles. Both parts use the same snapshot
+	// and connection, including when the caller provides a transaction.
 	rows, err := queryDB(ctx, r.pool).Query(ctx,
-		`SELECT guild_id, user_id, nickname, joined_at
-		 FROM members WHERE guild_id = $1
-		 ORDER BY joined_at
-		 LIMIT $2 OFFSET $3`, guildID, limit, offset,
+		`SELECT p.guild_id, p.user_id, p.nickname, p.joined_at,
+		        ARRAY(SELECT mr.role_id
+		              FROM member_roles AS mr
+		              WHERE mr.guild_id = p.guild_id AND mr.user_id = p.user_id
+		              ORDER BY mr.role_id)
+		 FROM (
+		     SELECT guild_id, user_id, nickname, joined_at
+		     FROM members WHERE guild_id = $1
+		     ORDER BY joined_at, user_id
+		     LIMIT $2 OFFSET $3
+		 ) AS p
+		 ORDER BY p.joined_at, p.user_id`, guildID, limit, offset,
 	)
 	if err != nil {
 		return nil, err
@@ -61,14 +79,14 @@ func (r *memberRepo) GetByGuildID(ctx context.Context, guildID int64, limit, off
 	var members []models.Member
 	for rows.Next() {
 		var m models.Member
-		if err := rows.Scan(&m.GuildID, &m.UserID, &m.Nickname, &m.JoinedAt); err != nil {
+		var roles []int64
+		if err := rows.Scan(&m.GuildID, &m.UserID, &m.Nickname, &m.JoinedAt, &roles); err != nil {
 			return nil, err
 		}
-		roles, err := r.getMemberRoles(ctx, m.GuildID, m.UserID)
-		if err != nil {
-			return nil, err
+		// ARRAY returns {} for no matches. Keep the repository's nil slice.
+		if len(roles) != 0 {
+			m.Roles = roles
 		}
-		m.Roles = roles
 		members = append(members, m)
 	}
 	if err := rows.Err(); err != nil {

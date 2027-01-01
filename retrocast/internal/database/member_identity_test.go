@@ -34,7 +34,9 @@ func TestMemberPublicIdentityBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	// Fixture users are removed by t.Cleanup. A deferred Close would run
+	// first and silently leave both users behind on every package run.
+	t.Cleanup(pool.Close)
 	users := NewUserRepository(pool)
 	u := createTestUserSimple(t, users)
 	u2 := createTestUserSimple(t, users)

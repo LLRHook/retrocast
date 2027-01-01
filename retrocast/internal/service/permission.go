@@ -14,6 +14,7 @@ type PermissionChecker struct {
 	members   database.MemberRepository
 	roles     database.RoleRepository
 	overrides database.ChannelOverrideRepository
+	channels  database.ChannelRepository
 }
 
 // NewPermissionChecker creates a PermissionChecker.
@@ -29,6 +30,13 @@ func NewPermissionChecker(
 		roles:     roles,
 		overrides: overrides,
 	}
+}
+
+// SetChannelRepository configures channel-existence verification for channel
+// permission checks so deleted channels fail closed instead of falling back
+// to guild base permissions after channel overrides cascade-delete.
+func (p *PermissionChecker) SetChannelRepository(channels database.ChannelRepository) {
+	p.channels = channels
 }
 
 // RequireGuildPermission checks that the user has the given permission in a guild.
@@ -48,7 +56,7 @@ func (p *PermissionChecker) RequireChannelPermission(ctx context.Context, guildI
 		return NotFound("NOT_FOUND", "guild not found")
 	}
 	if guild.OwnerID == userID {
-		return nil
+		return p.verifyChannelExists(ctx, guildID, channelID)
 	}
 
 	member, err := p.members.GetByGuildAndUser(ctx, guildID, userID)
@@ -84,6 +92,13 @@ func (p *PermissionChecker) RequireChannelPermission(ctx context.Context, guildI
 		return Internal("INTERNAL", "internal server error")
 	}
 
+	// Verify channel existence AFTER reading overrides so a concurrent channel
+	// deletion that cascade-deletes channel_overrides cannot cause fallback to
+	// guild base permissions.
+	if err := p.verifyChannelExists(ctx, guildID, channelID); err != nil {
+		return err
+	}
+
 	var everyoneOverride *models.ChannelOverride
 	var roleOverrides []models.ChannelOverride
 
@@ -105,6 +120,20 @@ func (p *PermissionChecker) RequireChannelPermission(ctx context.Context, guildI
 		return Forbidden("MISSING_PERMISSIONS", "you do not have the required permissions")
 	}
 
+	return nil
+}
+
+func (p *PermissionChecker) verifyChannelExists(ctx context.Context, guildID, channelID int64) error {
+	if p.channels == nil {
+		return nil
+	}
+	ch, err := p.channels.GetByID(ctx, channelID)
+	if err != nil {
+		return Internal("INTERNAL", "internal server error")
+	}
+	if ch == nil || ch.GuildID != guildID {
+		return NotFound("NOT_FOUND", "channel not found")
+	}
 	return nil
 }
 

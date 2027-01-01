@@ -29,6 +29,7 @@ func NewClient(redisURL string) (*Client, error) {
 	defer cancel()
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
+		_ = rdb.Close()
 		return nil, fmt.Errorf("connecting to redis: %w", err)
 	}
 	return &Client{rdb: rdb}, nil
@@ -214,6 +215,29 @@ func (c *Client) GetPresence(ctx context.Context, userID int64) (string, error) 
 		return "", fmt.Errorf("getting presence: %w", err)
 	}
 	return val, nil
+}
+
+// GetPresences returns non-empty presence statuses for the requested user IDs
+// in a single MGET round-trip.
+func (c *Client) GetPresences(ctx context.Context, userIDs []int64) (map[int64]string, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(userIDs))
+	for i, uid := range userIDs {
+		keys[i] = presencePrefix + strconv.FormatInt(uid, 10)
+	}
+	vals, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, fmt.Errorf("getting presences: %w", err)
+	}
+	result := make(map[int64]string, len(userIDs))
+	for i, val := range vals {
+		if s, ok := val.(string); ok && s != "" {
+			result[userIDs[i]] = s
+		}
+	}
+	return result, nil
 }
 
 // DeletePresence removes a user's presence status.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/victorivanov/retrocast/internal/gateway"
 	"github.com/victorivanov/retrocast/internal/models"
 	"github.com/victorivanov/retrocast/internal/permissions"
 	"github.com/victorivanov/retrocast/internal/service"
@@ -74,5 +75,67 @@ func TestStorageUploadCompensationAndPermissions(t *testing.T) {
 	messageSvc := service.NewMessageService(messages, channelMock(), &mockDMChannelRepo{}, testSnowflake(), &mockGateway{}, perms)
 	if _, err := messageSvc.SendMessage(context.Background(), testChannelID, testUserID, "with file", 123); !errors.Is(err, service.ErrForbidden) || wrote {
 		t.Fatalf("ATTACH_FILES must be rechecked: wrote=%v err=%v", wrote, err)
+	}
+}
+
+func TestSendMessageWithAttachmentsResolvesPermissionsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ids  []int64
+	}{{"plain", nil}, {"attachments", []int64{123, 124}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			guilds, members, roles, overrides := permMocks(permissions.PermViewChannel | permissions.PermSendMessages | permissions.PermAttachFiles)
+			channels := channelMock()
+			var calls []string
+			guild, member := guilds.GetByIDFn, members.GetByGuildAndUserFn
+			memberRoles, guildRoles := roles.GetByMemberFn, roles.GetByGuildIDFn
+			override, channel := overrides.GetByChannelFn, channels.GetByIDFn
+			guilds.GetByIDFn = func(ctx context.Context, id int64) (*models.Guild, error) {
+				calls = append(calls, "guild")
+				return guild(ctx, id)
+			}
+			members.GetByGuildAndUserFn = func(ctx context.Context, gid, uid int64) (*models.Member, error) {
+				calls = append(calls, "member")
+				return member(ctx, gid, uid)
+			}
+			roles.GetByMemberFn = func(ctx context.Context, gid, uid int64) ([]models.Role, error) {
+				calls = append(calls, "memberRoles")
+				return memberRoles(ctx, gid, uid)
+			}
+			roles.GetByGuildIDFn = func(ctx context.Context, id int64) ([]models.Role, error) {
+				calls = append(calls, "guildRoles")
+				return guildRoles(ctx, id)
+			}
+			overrides.GetByChannelFn = func(ctx context.Context, id int64) ([]models.ChannelOverride, error) {
+				calls = append(calls, "overrides")
+				return override(ctx, id)
+			}
+			channels.GetByIDFn = func(ctx context.Context, id int64) (*models.Channel, error) {
+				calls = append(calls, "channel")
+				return channel(ctx, id)
+			}
+
+			perms := service.NewPermissionChecker(guilds, members, roles, overrides)
+			perms.SetChannelRepository(channels)
+			messages := &mockMessageRepo{
+				GetByIDFn: func(context.Context, int64) (*models.MessageWithAuthor, error) {
+					return &models.MessageWithAuthor{Message: models.Message{ID: testMsgID, ChannelID: testChannelID, AuthorID: testUserID}}, nil
+				},
+			}
+			gw := &mockGateway{}
+			svc := service.NewMessageService(messages, channels, &mockDMChannelRepo{}, testSnowflake(), gw, perms)
+			if _, err := svc.SendMessage(context.Background(), testChannelID, testUserID, "message", tc.ids...); err != nil {
+				t.Fatal(err)
+			}
+			// The first channel lookup routes the send. The last one verifies
+			// existence after reading overrides, as in the production checker.
+			t.Logf("repository reads: %v", calls)
+			if strings.Join(calls, " ") != "channel guild member memberRoles guildRoles overrides channel" {
+				t.Fatalf("expected routing and one full permission resolution, got %v", calls)
+			}
+			if len(gw.events) != 1 || gw.events[0].Event != gateway.EventMessageCreate {
+				t.Fatalf("expected MESSAGE_CREATE dispatch, got %+v", gw.events)
+			}
+		})
 	}
 }

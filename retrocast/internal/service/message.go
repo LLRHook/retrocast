@@ -52,18 +52,17 @@ func (s *MessageService) SetTypingStore(store TypingStore) { s.typingStore = sto
 
 // SendMessage creates a message in a guild or DM channel.
 func (s *MessageService) SendMessage(ctx context.Context, channelID, userID int64, content string, attachmentIDs ...int64) (*models.MessageWithAuthor, error) {
-	channel, isDM, err := s.resolveChannelAccess(ctx, channelID, userID, permissions.PermSendMessages)
+	required := permissions.PermSendMessages
+	if len(attachmentIDs) > 0 {
+		required |= permissions.PermAttachFiles
+	}
+	channel, isDM, err := s.resolveChannelAccess(ctx, channelID, userID, required)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(attachmentIDs) > 0 {
-		if isDM {
-			return nil, BadRequest("INVALID_ATTACHMENTS", "invalid attachments")
-		}
-		if err := s.perms.RequireChannelPermission(ctx, channel.GuildID, channelID, userID, permissions.PermAttachFiles); err != nil {
-			return nil, err
-		}
+	if len(attachmentIDs) > 0 && isDM {
+		return nil, BadRequest("INVALID_ATTACHMENTS", "invalid attachments")
 	}
 	if len(content) == 0 || len(content) > 2000 {
 		return nil, BadRequest("INVALID_CONTENT", "message content must be 1-2000 characters")

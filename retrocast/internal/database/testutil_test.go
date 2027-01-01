@@ -5,6 +5,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -25,9 +26,9 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// testIDCounter provides unique IDs across all tests in the package.
-// Starts well above zero to avoid conflicts with any existing data.
-var testIDCounter int64 = 100000
+// Keep a rerun clear of fixtures stranded by older binaries. Tests must still
+// clean up their own rows, including on failure.
+var testIDCounter = time.Now().UnixMicro()
 
 func nextID() int64 {
 	return atomic.AddInt64(&testIDCounter, 1)

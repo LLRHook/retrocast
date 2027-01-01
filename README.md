@@ -122,10 +122,21 @@ In `open` mode the server ignores `invite_code`; use API-050 after registering t
 
 ### Running tests
 
+For database and cache coverage, run the following from the repository root with a local Docker Compose v2 engine, Python 3, Go 1.27.5, Bash and OpenSSL. On Windows, install Git for Windows and make its `git.exe` available on PATH.
+
 ```bash
-cd retrocast
-make test
+python3 retrocast/scripts/test-isolated.py --repeat 2
 ```
+
+On Windows use `python` in place of `python3`. Add `--race` with a supported C compiler. Each invocation starts its own PostgreSQL 17 and Redis 7 services on ephemeral loopback ports, applies migrations once, then runs the full Go suite against the same pair for each repetition. The cache tests use DB 7 by default. Use `--redis-db 0` to match CI. External attachment stack tests stay disabled.
+
+The runner ignores local Compose environment files and overrides the database URLs for its child processes. It tears down its own project and temporary volumes on exit. If the process is killed, use the project name printed at startup with `docker compose -p <printed-project> -f retrocast/compose.test.yml down --volumes` after setting `TRIAL_PASSWORD` to a temporary nonempty value for Compose interpolation.
+
+For the direct race suite, `cd retrocast && make test` uses your shell's configuration. Integration tests can skip if services are absent and can leave temporary rows or cache keys when present. Use only disposable databases.
+
+### Updating build inputs
+
+Run `python3 retrocast/scripts/test-build-pins.py` from the root. It checks the Dockerfiles, Compose definitions and CI workflow offline. For a release update, review the upstream commit or multi-platform manifest, update the full hash alongside the version, then rebuild the API, web and storage images. Keep the Go and migration tool versions in sync. The API and storage image names built locally are deliberately exempt.
 
 ## Contributing
 

@@ -124,7 +124,7 @@ func (s *InviteService) GetInvite(ctx context.Context, code string) (*InviteInfo
 		return nil, Internal("INTERNAL", "internal server error")
 	}
 
-	members, err := s.members.GetByGuildID(ctx, invite.GuildID, 10000, 0)
+	memberCount, err := s.members.CountByGuildID(ctx, invite.GuildID)
 	if err != nil {
 		return nil, Internal("INTERNAL", "internal server error")
 	}
@@ -133,7 +133,7 @@ func (s *InviteService) GetInvite(ctx context.Context, code string) (*InviteInfo
 		GuildID:     invite.GuildID,
 		Code:        invite.Code,
 		GuildName:   guild.Name,
-		MemberCount: len(members),
+		MemberCount: memberCount,
 		CreatorID:   invite.CreatorID,
 	}, nil
 }

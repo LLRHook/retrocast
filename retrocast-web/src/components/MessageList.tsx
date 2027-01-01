@@ -2,9 +2,9 @@ import { useEffect, useRef, useCallback, useState } from "react";
 import { useMessagesStore } from "@/stores/messages";
 import { useGuildsStore } from "@/stores/guilds";
 import { useMembersStore } from "@/stores/members";
-import { api } from "@/lib/api";
+import { api, ApiClientError } from "@/lib/api";
 import type { Message as MessageType, Attachment } from "@/types";
-import MarkdownContent from "@/components/MarkdownContent";
+import MessageBody from "@/components/MessageBody";
 import MessageContextMenu from "@/components/MessageContextMenu";
 import AvatarView from "@/components/AvatarView";
 import UserProfilePopover from "@/components/UserProfilePopover";
@@ -215,7 +215,7 @@ function MessageItem({
 
   const contentArea = (
     <>
-      <MarkdownContent content={message.content} />
+      <MessageBody content={message.content} />
       {message.attachments?.map((att) => (
         <AttachmentView key={att.id} attachment={att} />
       ))}
@@ -321,7 +321,10 @@ export default function MessageList({
   const prependMessages = useMessagesStore((s) => s.prependMessages);
   const fetchMessages = useMessagesStore((s) => s.fetchMessages);
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [olderFailed, setOlderFailed] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [showNewIndicator, setShowNewIndicator] = useState(false);
   const activeChannel = useRef<string | null>(channelId);
@@ -345,21 +348,25 @@ export default function MessageList({
 
   // Initial load
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     prevMessageCountRef.current = 0;
-    setShowNewIndicator(false);
     fetchMessages(channelId)
       .then((msgs) => {
-        if (activeChannel.current !== channelId) return;
+        if (!active) return;
         setMessages(channelId, [...msgs].reverse());
         requestAnimationFrame(() => {
           bottomRef.current?.scrollIntoView();
           isAtBottomRef.current = true;
         });
       })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [channelId, fetchMessages, setMessages]);
+      .catch(err => {
+        if (active) setLoadError(err instanceof ApiClientError && err.status === 403
+          ? "You don’t have permission to read message history here."
+          : "Couldn’t load messages. Please try again.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [channelId, fetchMessages, setMessages, attempt]);
 
   // Handle new messages
   useEffect(() => {
@@ -386,6 +393,7 @@ export default function MessageList({
   const loadOlder = useCallback(async () => {
     if (loadingMore || !hasMore || messages.length === 0) return;
     setLoadingMore(true);
+    setOlderFailed(false);
     const oldestId = messages[0]?.id;
     if (!oldestId) {
       setLoadingMore(false);
@@ -395,8 +403,8 @@ export default function MessageList({
     try {
       const older = await fetchMessages(channelId, oldestId);
       if (activeChannel.current !== channelId) return;
+      prependMessages(channelId, [...older].reverse());
       if (older.length > 0) {
-        prependMessages(channelId, [...older].reverse());
         requestAnimationFrame(() => {
           if (listRef.current) {
             const newHeight = listRef.current.scrollHeight;
@@ -405,8 +413,13 @@ export default function MessageList({
           }
         });
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (activeChannel.current !== channelId) return;
+      if (err instanceof ApiClientError && err.status === 403) {
+        setLoadError("You don’t have permission to read message history here.");
+      } else {
+        setOlderFailed(true);
+      }
     } finally {
       setLoadingMore(false);
     }
@@ -425,15 +438,34 @@ export default function MessageList({
       setShowNewIndicator(false);
     }
     if (!listRef.current) return;
-    if (listRef.current.scrollTop < 100) {
+    if (!olderFailed && listRef.current.scrollTop < 100) {
       loadOlder();
     }
-  }, [loadOlder, updateIsAtBottom]);
+  }, [loadOlder, olderFailed, updateIsAtBottom]);
 
   if (loading) {
     return (
       <div className="flex flex-1 items-center justify-center text-text-muted">
         Loading messages...
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
+        <p role="alert" className="text-text-primary">{loadError}</p>
+        <button
+          className="rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover"
+          onClick={() => {
+            setLoading(true);
+            setLoadError("");
+            setShowNewIndicator(false);
+            setAttempt(n => n + 1);
+          }}
+        >
+          Retry history
+        </button>
       </div>
     );
   }
@@ -471,6 +503,11 @@ export default function MessageList({
         onScroll={handleScroll}
         className="flex flex-1 flex-col overflow-y-auto pb-2"
       >
+        {olderFailed && (
+          <div role="alert" className="py-2 text-center text-sm text-text-secondary">
+            Couldn’t load older messages. <button className="underline" onClick={loadOlder}>Retry</button>
+          </div>
+        )}
         {loadingMore && (
           <div className="py-2 text-center text-sm text-text-muted">
             Loading older messages...

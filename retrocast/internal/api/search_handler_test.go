@@ -131,6 +131,50 @@ func TestSearchMessages_EmptyQuery(t *testing.T) {
 	}
 }
 
+func TestSearchMessages_SkipsDeletedChannel(t *testing.T) {
+	guilds, members, roles, overrides := permMocks(permissions.PermReadMessageHistory | permissions.PermViewChannel)
+	channels := &mockChannelRepo{
+		GetByIDFn: func(_ context.Context, id int64) (*models.Channel, error) {
+			if id == testChannelID {
+				return &models.Channel{ID: testChannelID, GuildID: testGuildID, Name: "general"}, nil
+			}
+			return nil, nil // deleted channel
+		},
+	}
+	perms := service.NewPermissionChecker(guilds, members, roles, overrides)
+	perms.SetChannelRepository(channels)
+
+	msgs := &mockMessageRepo{
+		SearchMessagesFn: func(_ context.Context, _ int64, _ string, _ *int64, _ *time.Time, _ *time.Time, _ int) ([]models.MessageWithAuthor, error) {
+			return []models.MessageWithAuthor{
+				{Message: models.Message{ID: 1, ChannelID: testChannelID, AuthorID: testUserID, Content: "visible", CreatedAt: time.Now()}},
+				{Message: models.Message{ID: 2, ChannelID: testChannelID + 99, AuthorID: testUserID, Content: "deleted", CreatedAt: time.Now()}},
+			}, nil
+		},
+	}
+	h := NewSearchHandler(service.NewSearchService(msgs, members, perms))
+
+	c, rec := newTestContext(http.MethodGet, "/api/v1/guilds/1000/messages/search?q=test", nil)
+	c.SetParamNames("id")
+	c.SetParamValues("1000")
+	c.QueryParams().Set("q", "test")
+	setAuthUser(c, testUserID)
+
+	if err := h.SearchMessages(c); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (deleted channel filtered), got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got []models.MessageWithAuthor
+	if err := decodeResponse(rec, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != 1 {
+		t.Fatalf("expected only surviving channel message, got %+v", got)
+	}
+}
+
 func TestSearchMessages_InvalidLimit(t *testing.T) {
 	guilds, members, roles, overrides := permMocks(permissions.PermReadMessageHistory | permissions.PermViewChannel)
 	msgs := &mockMessageRepo{}

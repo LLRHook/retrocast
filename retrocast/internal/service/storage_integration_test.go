@@ -97,6 +97,15 @@ func TestStorageServices(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// These two tables do not cascade on message, DM or user deletion.
+			defer func() {
+				if _, err := pool.Exec(ctx, "DELETE FROM reactions WHERE message_id=$1 AND user_id=$2", msg.ID, other); err != nil {
+					t.Errorf("cleaning up reaction: %v", err)
+				}
+				if _, err := pool.Exec(ctx, "DELETE FROM read_states WHERE channel_id=$1 AND user_id=$2", dm.ID, other); err != nil {
+					t.Errorf("cleaning up read state: %v", err)
+				}
+			}()
 			if len(gw.events) != start+2 {
 				t.Fatal("DM must reach exactly its recipients")
 			}

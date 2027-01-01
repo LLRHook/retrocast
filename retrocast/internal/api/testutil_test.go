@@ -281,6 +281,7 @@ type mockMemberRepo struct {
 	HydrateUsersFn      func(context.Context, []*models.Member) error
 	CreateFn            func(ctx context.Context, member *models.Member) error
 	GetByGuildAndUserFn func(ctx context.Context, guildID, userID int64) (*models.Member, error)
+	CountByGuildIDFn    func(ctx context.Context, guildID int64) (int, error)
 	GetByGuildIDFn      func(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error)
 	UpdateFn            func(ctx context.Context, member *models.Member) error
 	DeleteFn            func(ctx context.Context, guildID, userID int64) error
@@ -300,6 +301,13 @@ func (m *mockMemberRepo) GetByGuildAndUser(ctx context.Context, guildID, userID 
 		return m.GetByGuildAndUserFn(ctx, guildID, userID)
 	}
 	return nil, nil
+}
+
+func (m *mockMemberRepo) CountByGuildID(ctx context.Context, guildID int64) (int, error) {
+	if m.CountByGuildIDFn != nil {
+		return m.CountByGuildIDFn(ctx, guildID)
+	}
+	return 0, nil
 }
 
 func (m *mockMemberRepo) GetByGuildID(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error) {

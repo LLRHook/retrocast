@@ -1,14 +1,19 @@
-import { useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { useChannelsStore } from "@/stores/channels";
 import { useGuildsStore } from "@/stores/guilds";
 import { useDMsStore } from "@/stores/dms";
 import { useAuthStore } from "@/stores/auth";
 import MessageList from "@/components/MessageList";
-import MessageInput from "@/components/MessageInput";
+import MessageInput, { type MessageDraft } from "@/components/MessageInput";
 import TypingIndicator from "@/components/TypingIndicator";
 import FileUpload from "@/components/FileUpload";
 import MemberList from "@/components/MemberList";
 import AvatarView from "@/components/AvatarView";
+
+// Typing should not re-render the channel history or member directory.
+const ChatHistory = memo(MessageList);
+const Members = memo(MemberList);
+const emptyDraft: MessageDraft = { content: "", files: [], sending: false, error: "" };
 
 export default function ChatArea() {
   const selectedChannelId = useChannelsStore((s) => s.selectedChannelId);
@@ -18,27 +23,46 @@ export default function ChatArea() {
   const selectedDMId = useDMsStore((s) => s.selectedDMId);
   const dms = useDMsStore((s) => s.dms);
   const currentUser = useAuthStore((s) => s.user);
-  const [showMembers, setShowMembers] = useState(true);
-  const [pendingDropFiles, setPendingDropFiles] = useState<File[]>([]);
+  const [showMembers, setShowMembers] = useState(() => window.matchMedia("(min-width: 768px)").matches);
+  useEffect(() => useGuildsStore.subscribe((state, previous) => {
+    if (state.selectedGuildId !== previous.selectedGuildId && !window.matchMedia("(min-width: 768px)").matches) {
+      setShowMembers(false);
+    }
+  }), []);
+
+  // Drafts live only as long as this chat view. A late response updates its
+  // original channel even if the user has moved to another conversation.
+  const [drafts, setDrafts] = useState(() => new Map<string, MessageDraft>());
 
   // Determine which channel to show
   const isDM = showDMList && selectedDMId;
-  const activeChannelId = isDM ? selectedDMId : selectedChannelId;
+  const activeChannelId = showDMList ? selectedDMId : selectedChannelId;
 
   if (!activeChannelId) {
     return (
       <div className="flex flex-1 items-center justify-center">
         <div className="text-center">
           <h1 className="mb-2 text-2xl font-bold text-text-primary">
-            Welcome to Retrocast
+            {showDMList ? "Direct Messages" : "Welcome to Retrocast"}
           </h1>
           <p className="text-text-secondary">
-            Select or create a server to get started
+            {showDMList ? "Choose a conversation or select New message." : "Select or create a server to get started"}
           </p>
         </div>
       </div>
     );
   }
+
+  const draft = drafts.get(activeChannelId) ?? emptyDraft;
+  const updateDraft = (patch: Partial<MessageDraft>) => {
+    setDrafts(previous => {
+      const next = new Map(previous);
+      const updated = { ...(previous.get(activeChannelId) ?? emptyDraft), ...patch };
+      if (updated.content || updated.files.length || updated.sending) next.set(activeChannelId, updated);
+      else next.delete(activeChannelId);
+      return next;
+    });
+  };
 
   // Header info depends on whether this is a DM or guild channel
   let headerContent: React.ReactNode;
@@ -62,7 +86,7 @@ export default function ChatArea() {
             className="mr-2"
           />
         )}
-        <span className="font-semibold text-text-primary">{recipientName}</span>
+        <span className="truncate font-semibold text-text-primary">{recipientName}</span>
       </>
     );
   } else {
@@ -103,7 +127,7 @@ export default function ChatArea() {
     <div className="flex flex-1 overflow-hidden">
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex h-12 shrink-0 items-center border-b border-border px-4">
+        <div className="flex h-12 shrink-0 items-center border-b border-border pl-12 pr-4 md:pl-4">
           {headerContent}
 
           {/* Spacer */}
@@ -118,6 +142,7 @@ export default function ChatArea() {
                   ? "text-text-primary"
                   : "text-text-muted hover:text-text-secondary"
               }`}
+              aria-expanded={showMembers}
               title={showMembers ? "Hide member list" : "Show member list"}
             >
               <svg
@@ -132,21 +157,26 @@ export default function ChatArea() {
           )}
         </div>
 
-        <FileUpload onFilesSelected={(files) => setPendingDropFiles(files)}>
-          <MessageList channelId={activeChannelId} />
+        <FileUpload key={activeChannelId} onFilesSelected={files => {
+          if (!draft.sending) updateDraft({ files: [...draft.files, ...files], error: "" });
+        }}>
+          <ChatHistory channelId={activeChannelId} />
           <TypingIndicator channelId={activeChannelId} />
           <MessageInput
             channelId={activeChannelId}
             channelName={channelName}
-            droppedFiles={pendingDropFiles}
-            onDropConsumed={() => setPendingDropFiles([])}
+            draft={draft}
+            updateDraft={updateDraft}
           />
         </FileUpload>
       </div>
 
       {/* Member list panel (guild channels only) */}
       {showMembers && selectedGuildId && !isDM && (
-        <MemberList guildId={selectedGuildId} />
+        <div className="fixed inset-x-0 bottom-0 top-12 z-20 flex justify-end md:static">
+          <button aria-label="Close members" className="flex-1 bg-black/50 md:hidden" onClick={() => setShowMembers(false)} />
+          <Members key={selectedGuildId} guildId={selectedGuildId} />
+        </div>
       )}
     </div>
   );

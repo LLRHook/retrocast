@@ -27,6 +27,66 @@ type connectionTiming struct {
 	readWait          time.Duration
 }
 
+// replayRing is a fixed-capacity ring buffer of recent dispatch payloads.
+// Evicted and cleared slots are zeroed so old payload slices can be reclaimed.
+type replayRing struct {
+	buf    []GatewayPayload
+	seqs   []int64
+	events []string
+	head   int
+	count  int
+}
+
+func (r *replayRing) push(seq int64, event string, raw json.RawMessage) (evictedSeq int64, evicted bool) {
+	if r.buf == nil {
+		r.buf = make([]GatewayPayload, replayBufferSize)
+		r.seqs = make([]int64, replayBufferSize)
+		r.events = make([]string, replayBufferSize)
+	}
+	var slot int
+	if r.count < replayBufferSize {
+		slot = (r.head + r.count) % replayBufferSize
+		r.count++
+	} else {
+		slot = r.head
+		evictedSeq = r.seqs[slot]
+		evicted = true
+		r.head = (r.head + 1) % replayBufferSize
+	}
+	r.seqs[slot] = seq
+	r.events[slot] = event
+	r.buf[slot] = GatewayPayload{
+		Op:       OpDispatch,
+		Data:     raw,
+		Sequence: &r.seqs[slot],
+		Event:    &r.events[slot],
+	}
+	return evictedSeq, evicted
+}
+
+func (r *replayRing) clear() {
+	if r.count == 0 {
+		return
+	}
+	for i := 0; i < r.count; i++ {
+		slot := (r.head + i) % replayBufferSize
+		r.buf[slot] = GatewayPayload{}
+		r.seqs[slot] = 0
+		r.events[slot] = ""
+	}
+	r.head = 0
+	r.count = 0
+}
+
+func (r *replayRing) eachAfter(seq int64, fn func(GatewayPayload)) {
+	for i := 0; i < r.count; i++ {
+		p := r.buf[(r.head+i)%replayBufferSize]
+		if p.Sequence != nil && *p.Sequence > seq {
+			fn(p)
+		}
+	}
+}
+
 // Connection represents a single WebSocket client connection.
 type Connection struct {
 	UserID    int64
@@ -36,7 +96,8 @@ type Connection struct {
 	manager   *Manager
 	sequence  atomic.Int64
 
-	replay         []GatewayPayload
+	indexedUserID  int64
+	replay         replayRing
 	replayFloor    int64
 	guildIDs       map[int64]bool
 	expires        time.Time
@@ -72,6 +133,10 @@ func (c *Connection) SendPayload(p GatewayPayload) {
 		slog.Error("marshal error", "userID", c.UserID, "error", err)
 		return
 	}
+	c.sendBytes(data)
+}
+
+func (c *Connection) sendBytes(data []byte) {
 	select {
 	case c.Send <- data:
 	default:
@@ -81,9 +146,13 @@ func (c *Connection) SendPayload(p GatewayPayload) {
 
 // SendEvent sends a dispatch event with a sequence number.
 func (c *Connection) SendEvent(name string, data any) {
+	prepared, err := prepareDispatch(name, data)
+	if err != nil {
+		return
+	}
 	c.manager.mu.Lock()
 	defer c.manager.mu.Unlock()
-	c.manager.sendLocked(c, name, data)
+	c.manager.sendPreparedLocked(c, &prepared)
 }
 
 // Close terminates the connection.

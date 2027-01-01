@@ -1,25 +1,42 @@
-import { useState, useRef, useEffect, useCallback, type KeyboardEvent } from "react";
-import { api } from "@/lib/api";
+import { useRef, useCallback, type KeyboardEvent } from "react";
+import { api, ApiClientError } from "@/lib/api";
 import type { Message, Attachment } from "@/types";
 
 const TYPING_THROTTLE = 8000;
 
+export interface MessageDraft {
+  content: string;
+  files: File[];
+  sending: boolean;
+  error: string;
+}
+
 interface MessageInputProps {
   channelId: string;
   channelName?: string;
-  droppedFiles?: File[];
-  onDropConsumed?: () => void;
+  draft: MessageDraft;
+  updateDraft: (patch: Partial<MessageDraft>) => void;
+}
+
+function ImagePreview({ file }: { file: File }) {
+  const preview = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    const url = URL.createObjectURL(file);
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  return <img ref={preview} alt={file.name} className="h-16 w-16 rounded object-cover" />;
 }
 
 export default function MessageInput({
   channelId,
   channelName,
-  droppedFiles,
-  onDropConsumed,
+  draft,
+  updateDraft,
 }: MessageInputProps) {
-  const [content, setContent] = useState("");
-  const [sending, setSending] = useState(false);
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const { content, sending, files: pendingFiles, error } = draft;
+  const inFlight = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastTypingRef = useRef(0);
 
@@ -30,20 +47,8 @@ export default function MessageInput({
     api.post(`/api/v1/channels/${channelId}/typing`).catch(() => {});
   }, [channelId]);
 
-  function addFiles(files: File[]) {
-    setPendingFiles((prev) => [...prev, ...files]);
-  }
-
-  // Consume files dropped via FileUpload wrapper
-  useEffect(() => {
-    if (droppedFiles && droppedFiles.length > 0) {
-      addFiles(droppedFiles);
-      onDropConsumed?.();
-    }
-  }, [droppedFiles, onDropConsumed]);
-
   function handleInput(value: string) {
-    setContent(value);
+    updateDraft({ content: value, error: "" });
     if (value.length > 0) {
       sendTyping();
     }
@@ -51,9 +56,10 @@ export default function MessageInput({
 
   async function handleSend() {
     const text = content.trim();
-    if (sending || !text) return;
+    if (sending || inFlight.current || !text) return;
 
-    setSending(true);
+    inFlight.current = true;
+    updateDraft({ sending: true, error: "" });
     try {
       const attachmentIds: string[] = [];
       // Upload pending files first
@@ -65,26 +71,28 @@ export default function MessageInput({
         attachmentIds.push(attachment.id);
       }
 
-      // Send message
-      if (text) {
-        await api.post<Message>(`/api/v1/channels/${channelId}/messages`, {
-          content: text,
-          attachment_ids: attachmentIds,
-        });
-      }
+      await api.post<Message>(`/api/v1/channels/${channelId}/messages`, {
+        content: text,
+        attachment_ids: attachmentIds,
+      });
 
-      setContent("");
-      setPendingFiles([]);
+      updateDraft({ content: "", files: [], sending: false, error: "" });
       lastTypingRef.current = 0;
-    } catch {
-      // silent
+    } catch (err) {
+      const denied = err instanceof ApiClientError && err.status === 403;
+      updateDraft({
+        sending: false,
+        error: denied
+          ? "You don’t have permission to send this message. Your draft is still here."
+          : "Message not sent. Check your connection or attachments and try again.",
+      });
     } finally {
-      setSending(false);
+      inFlight.current = false;
     }
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent?.isComposing) {
       e.preventDefault();
       handleSend();
     }
@@ -92,14 +100,14 @@ export default function MessageInput({
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const files = e.target.files;
-    if (files) {
-      addFiles(Array.from(files));
+    if (files && !sending) {
+      updateDraft({ files: [...pendingFiles, ...Array.from(files)], error: "" });
     }
     e.target.value = "";
   }
 
   function removePendingFile(index: number) {
-    setPendingFiles((prev) => prev.filter((_, i) => i !== index));
+    updateDraft({ files: pendingFiles.filter((_, i) => i !== index), error: "" });
   }
 
   const placeholder = channelName
@@ -107,13 +115,14 @@ export default function MessageInput({
     : "Message this channel";
 
   return (
-    <div className="px-4 pb-6">
+    <div className="shrink-0 px-4 pb-6">
+      {error && <p role="alert" className="mb-2 rounded bg-red-500/10 px-3 py-2 text-sm text-red-200">{error}</p>}
       {pendingFiles.length > 0 && !content.trim() && (
         <p className="mb-2 text-sm text-text-muted">Add a message to send these files.</p>
       )}
       {/* Pending files with image previews */}
       {pendingFiles.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2">
+        <div className="mb-2 flex max-h-32 flex-wrap gap-2 overflow-y-auto p-1">
           {pendingFiles.map((file, i) => {
             const isImage = file.type.startsWith("image/");
             return (
@@ -121,17 +130,13 @@ export default function MessageInput({
                 key={`${file.name}-${i}`}
                 className="relative flex items-center gap-1 rounded bg-bg-secondary p-1.5 text-sm text-text-secondary"
               >
-                {isImage && (
-                  <img
-                    src={URL.createObjectURL(file)}
-                    alt={file.name}
-                    className="h-16 w-16 rounded object-cover"
-                  />
-                )}
+                {isImage && <ImagePreview file={file} />}
                 {!isImage && (
                   <span className="max-w-32 truncate px-1">{file.name}</span>
                 )}
                 <button
+                  aria-label={`Remove ${file.name}`}
+                  disabled={sending}
                   onClick={() => removePendingFile(i)}
                   className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-xs text-white hover:bg-red-600"
                 >
@@ -145,8 +150,9 @@ export default function MessageInput({
 
       <div className="flex items-end gap-2 rounded-lg bg-bg-input px-4 py-2">
         <button
+          disabled={sending}
           onClick={() => fileInputRef.current?.click()}
-          className="mb-0.5 shrink-0 text-text-muted hover:text-text-primary"
+          className="mb-1.5 shrink-0 text-text-muted hover:text-text-primary"
           title="Upload a file"
         >
           <svg
@@ -173,19 +179,16 @@ export default function MessageInput({
           placeholder={placeholder}
           disabled={sending}
           rows={1}
-          className="max-h-48 min-h-[24px] flex-1 resize-none bg-transparent text-sm text-text-primary placeholder:text-text-muted focus:outline-none"
-          style={{
-            height: "auto",
-            overflow: "hidden",
-          }}
-          onInput={(e) => {
-            const el = e.currentTarget;
-            el.style.height = "auto";
-            el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
-            el.style.overflow =
-              el.scrollHeight > 192 ? "auto" : "hidden";
-          }}
+          className="mb-1 max-h-48 min-h-[24px] min-w-0 flex-1 resize-none field-sizing-content overflow-y-auto bg-transparent text-sm text-text-primary placeholder:text-text-muted focus:outline-none"
         />
+        <button
+          type="button"
+          onClick={handleSend}
+          disabled={sending || !content.trim()}
+          className="shrink-0 rounded bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:bg-transparent disabled:text-text-secondary"
+        >
+          {sending ? "Sending…" : error ? "Retry" : "Send"}
+        </button>
       </div>
     </div>
   );

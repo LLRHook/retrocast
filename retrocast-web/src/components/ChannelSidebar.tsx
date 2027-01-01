@@ -1,14 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { useGuildsStore } from "@/stores/guilds";
 import { useChannelsStore } from "@/stores/channels";
 import { useDMsStore } from "@/stores/dms";
 import { useAuthStore } from "@/stores/auth";
+import StartDM from "@/components/StartDM";
 import AvatarView from "@/components/AvatarView";
-import InviteModal from "@/components/InviteModal";
-import GuildSettingsModal from "@/components/GuildSettingsModal";
-import ChannelModal from "@/components/ChannelModal";
-import UserSettingsModal from "@/components/UserSettingsModal";
 import type { Channel } from "@/types";
+
+// Keep the management screens (including roles and bans) off the chat path.
+// Scope loading and failure to the open dialog so the chat stays mounted.
+function deferredModal<P extends { onClose: () => void }>(
+  load: () => Promise<{ default: ComponentType<P> }>,
+) {
+  return function DeferredModal(props: P) {
+    const [Modal, setModal] = useState<ComponentType<P> | null>(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+      let active = true;
+      load().then(
+        module => { if (active) setModal(() => module.default); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, []);
+
+    if (Modal) return <Modal {...props} />;
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70">
+        <div className="rounded-lg bg-bg-primary p-6 text-sm text-text-primary">
+          {failed ? (
+            <p role="alert">Couldn’t load this dialog. Your chat is still available.</p>
+          ) : (
+            <p role="status">Loading…</p>
+          )}
+          <button className="mt-4 rounded bg-accent px-4 py-2 text-white" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  };
+}
+
+const InviteModal = deferredModal(() => import("./InviteModal"));
+const GuildSettingsModal = deferredModal(() => import("./GuildSettingsModal"));
+const ChannelModal = deferredModal(() => import("./ChannelModal"));
+const UserSettingsModal = deferredModal(() => import("./UserSettingsModal"));
 
 const CHANNEL_TYPE_VOICE = 2;
 const CHANNEL_TYPE_CATEGORY = 4;
@@ -167,12 +205,17 @@ function UserPanel() {
   );
 }
 
-function DMList() {
+interface SidebarProps {
+  onDMSelected: () => void;
+}
+
+function DMList({ onDMSelected }: SidebarProps) {
   const dms = useDMsStore((s) => s.dms);
   const selectedDMId = useDMsStore((s) => s.selectedDMId);
   const selectDM = useDMsStore((s) => s.selectDM);
   const currentUser = useAuthStore((s) => s.user);
   const dmList = Array.from(dms.values());
+  const [picking, setPicking] = useState(false);
 
   return (
     <div className="flex w-60 shrink-0 flex-col bg-bg-secondary">
@@ -182,12 +225,25 @@ function DMList() {
         </span>
       </div>
       <div className="flex-1 overflow-y-auto px-2 py-1">
-        {dmList.length === 0 && (
-          <div className="flex items-center justify-center p-4 text-sm text-text-muted">
-            No conversations yet
+        {picking ? (
+          <StartDM onClose={opened => {
+            setPicking(false);
+            if (opened) onDMSelected();
+          }} />
+        ) : (
+          <div className="py-2">
+            {dmList.length === 0 && (
+              <p className="mb-3 px-2 text-sm text-text-secondary">No conversations yet. Choose a member from a shared server.</p>
+            )}
+            <button
+              className="w-full rounded bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
+              onClick={() => setPicking(true)}
+            >
+              New message
+            </button>
           </div>
         )}
-        {dmList.map((dm) => {
+        {!picking && dmList.map((dm) => {
           const recipient = dm.recipients.find((r) => r.id !== currentUser?.id) || dm.recipients[0];
           const name = recipient
             ? recipient.display_name || recipient.username
@@ -195,7 +251,10 @@ function DMList() {
           return (
             <button
               key={dm.id}
-              onClick={() => selectDM(dm.id)}
+              onClick={() => {
+                selectDM(dm.id);
+                onDMSelected();
+              }}
               className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors ${
                 selectedDMId === dm.id
                   ? "bg-white/10 text-text-primary"
@@ -225,7 +284,7 @@ function DMList() {
   );
 }
 
-export default function ChannelSidebar() {
+export default function ChannelSidebar({ onDMSelected }: SidebarProps) {
   const showDMList = useDMsStore((s) => s.showDMList);
   const selectedGuildId = useGuildsStore((s) => s.selectedGuildId);
   const guild = useGuildsStore(
@@ -241,7 +300,7 @@ export default function ChannelSidebar() {
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
 
   if (showDMList) {
-    return <DMList />;
+    return <DMList onDMSelected={onDMSelected} />;
   }
 
   if (!selectedGuildId || !guild) {
