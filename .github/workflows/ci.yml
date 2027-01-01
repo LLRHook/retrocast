@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
         env:
           POSTGRES_USER: retrocast
           POSTGRES_PASSWORD: retrocast-ci-postgres-test-only-2026
@@ -23,25 +23,25 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache-dependency-path: retrocast/go.sum
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: v2.9
+          version: v2.16.0
           working-directory: retrocast
       - name: Run migrations
         working-directory: retrocast
         env:
           DATABASE_URL: postgres://retrocast:retrocast-ci-postgres-test-only-2026@localhost:5432/retrocast?sslmode=disable
-        run: go run -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest -path=migrations -database "$DATABASE_URL" up
+        run: go run -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path=migrations -database "$DATABASE_URL" up
       - name: Build pinned MinIO and mc from source
         run: docker build --pull -f retrocast/Dockerfile.minio -t retrocast-minio:ci retrocast
       - name: Operator script and dashboard regressions
@@ -50,6 +50,7 @@ jobs:
           bash scripts/verify-systemd.sh scripts/retrocast-backup.service scripts/retrocast-backup.timer
           bash scripts/test-operations.sh
           python3 scripts/test-monitoring.py
+          python3 scripts/test-build-pins.py
       - name: Run tests
         working-directory: retrocast
         env:
@@ -63,11 +64,11 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: retrocast-web/package.json
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -93,9 +94,9 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -104,7 +105,7 @@ jobs:
         id: repo
         run: echo "name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       - name: Build and push API image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: retrocast
           push: true
@@ -112,7 +113,7 @@ jobs:
             ghcr.io/${{ steps.repo.outputs.name }}:${{ github.sha }}
             ghcr.io/${{ steps.repo.outputs.name }}:latest
       - name: Build and push Web image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: retrocast-web
           push: true

@@ -1,5 +1,5 @@
 # Official archived releases, fetched through the Go proxy and verified by sumdb.
-FROM golang:1.26.11-alpine AS source
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS source
 ENV GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org CGO_ENABLED=0
 RUN apk add --no-cache ca-certificates
 RUN go mod download -json github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648 > /tmp/minio.json \
@@ -15,7 +15,7 @@ WORKDIR /mc
 # RELEASE.2025-08-13T08-35-41Z (official commit 7394ce0dd2a8).
 RUN go build -p 2 -trimpath -buildvcs=false -ldflags '-s -w -X github.com/minio/mc/cmd.Version=2025-08-13T08:35:41Z -X github.com/minio/mc/cmd.ReleaseTag=RELEASE.2025-08-13T08-35-41Z -X github.com/minio/mc/cmd.CommitID=7394ce0dd2a80935aded936b09fa12cbb3cb8096' -o /out/mc .
 
-FROM alpine:3.24
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 RUN apk add --no-cache ca-certificates curl tzdata
 COPY --from=source /out/minio /out/mc /usr/bin/
 COPY --from=source /minio/LICENSE /minio/NOTICE /minio/CREDITS /usr/share/licenses/minio/

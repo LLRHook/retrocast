@@ -534,14 +534,6 @@ func (m *Manager) invalidateLocked(guildID int64) {
 	}
 }
 
-func (m *Manager) sendLocked(c *Connection, event string, data any) {
-	prepared, err := prepareDispatch(event, data)
-	if err != nil {
-		return
-	}
-	m.sendPreparedLocked(c, &prepared)
-}
-
 func (m *Manager) sendPreparedLocked(c *Connection, prepared *preparedDispatch) {
 	if c.replayFloor > c.sequence.Load() {
 		return
@@ -812,10 +804,6 @@ func (m *Manager) DispatchToGuildExcept(guildID, exceptUserID int64, event strin
 	}
 	m.postGuildDispatchLocked(guildID, event)
 	m.mu.Unlock()
-}
-
-func (m *Manager) sendToGuildInternal(guildID int64, event Event) {
-	m.DispatchToGuild(guildID, event.Name, event.Data)
 }
 
 // handleIdentify processes an IDENTIFY payload from a client.

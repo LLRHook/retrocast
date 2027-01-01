@@ -2,7 +2,7 @@ services:
   # Archive or restore the volume from a separate container; restore stops MinIO first.
   # Run only on demand; --rm removes every one-off container.
   backup-tools:
-    image: alpine:3.24
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     profiles: [operations]
     volumes:
       - minio-data:/data
@@ -71,7 +71,7 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-    image: postgres:17
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     volumes:
       - pgdata:/var/lib/postgresql/data
     env_file: .env
@@ -87,7 +87,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: redis-server --appendonly yes
     volumes:
       - redis-data:/data
@@ -136,7 +136,7 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-    image: livekit/livekit-server:latest
+    image: livekit/livekit-server@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     command: --bind 0.0.0.0 --udp-port 50000-50100
     ports:
       - "7880:7880"
@@ -154,7 +154,7 @@ services:
     restart: unless-stopped
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     environment:
       - DOMAIN=${DOMAIN:-localhost}
     ports:
@@ -169,7 +169,7 @@ services:
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
@@ -178,7 +178,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
