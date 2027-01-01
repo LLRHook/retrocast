@@ -1,0 +1,32 @@
+# Used only by scripts/test-isolated.py with a new Compose project per run.
+services:
+  postgres:
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    environment:
+      POSTGRES_USER: fixture
+      POSTGRES_DB: fixture
+      POSTGRES_PASSWORD: ${TRIAL_PASSWORD:?Run scripts/test-isolated.py}
+    ports:
+      - "127.0.0.1::5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fixture"]
+      interval: 1s
+      timeout: 3s
+      retries: 35
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${TRIAL_PASSWORD:?Run scripts/test-isolated.py}"]
+    environment:
+      REDISCLI_AUTH: ${TRIAL_PASSWORD}
+    ports:
+      - "127.0.0.1::6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 20

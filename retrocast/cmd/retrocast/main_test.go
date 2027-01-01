@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -28,6 +29,9 @@ func TestCheckEnvExitsWithoutInfrastructure(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://retrocast:"+secret()+"@127.0.0.1:1/retrocast?connect_timeout=1")
 	t.Setenv("REDIS_URL", "redis://127.0.0.1:1")
 	binary := filepath.Join(t.TempDir(), "retrocast")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	if err := exec.Command("go", "build", "-o", binary, ".").Run(); err != nil {
 		t.Fatal("build startup command:", err)
 	}

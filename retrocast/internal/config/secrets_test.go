@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -82,9 +83,24 @@ func TestComposeSecretPolicy(t *testing.T) {
 	}
 }
 
+// On Windows the system bash.exe is the WSL launcher. It treats a drive
+// letter as part of a relative path and can leave a file outside TempDir.
+func initCommand(t *testing.T, path string) *exec.Cmd {
+	t.Helper()
+	bash := "bash"
+	if runtime.GOOS == "windows" {
+		git, err := exec.LookPath("git.exe")
+		if err != nil {
+			t.Fatal("install Git for Windows to run the environment script tests")
+		}
+		bash = filepath.Join(filepath.Dir(git), "..", "bin", "bash.exe")
+	}
+	return exec.Command(bash, "../../scripts/init-env.sh", filepath.ToSlash(path))
+}
+
 func TestInitEnvironmentFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")
-	cmd := exec.Command("bash", "../../scripts/init-env.sh", path)
+	cmd := initCommand(t, path)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generator failed: %v (%s)", err, out)
 	}
@@ -103,12 +119,17 @@ func TestInitEnvironmentFile(t *testing.T) {
 	if len(values["MINIO_ACCESS_KEY"]) != 20 || values["MINIO_ACCESS_KEY"] == values["MINIO_SIGNER_ACCESS_KEY"] {
 		t.Fatal("invalid dedicated IDs")
 	}
-	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0600 {
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Native Windows reports writable bits, not POSIX permissions. The
+	// Windows warning test below checks the required ACL guidance instead.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatal("environment is not private")
 	}
 	before, _ := os.ReadFile(path)
-	if err = exec.Command("bash", "../../scripts/init-env.sh", path).Run(); err == nil {
+	if err = initCommand(t, path).Run(); err == nil {
 		t.Fatal("existing file overwritten")
 	}
 	after, _ := os.ReadFile(path)
@@ -123,7 +144,7 @@ func TestInitEnvironmentWindowsWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cmd := exec.Command("bash", "../../scripts/init-env.sh", filepath.Join(t.TempDir(), ".env"))
+	cmd := initCommand(t, filepath.Join(t.TempDir(), ".env"))
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "NTFS") || strings.Contains(string(out), "Created private") {
 		t.Fatal("missing Windows permissions warning")
