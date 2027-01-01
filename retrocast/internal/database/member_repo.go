@@ -46,6 +46,14 @@ func (r *memberRepo) GetByGuildAndUser(ctx context.Context, guildID, userID int6
 	return m, nil
 }
 
+func (r *memberRepo) CountByGuildID(ctx context.Context, guildID int64) (int, error) {
+	var count int
+	err := queryDB(ctx, r.pool).QueryRow(ctx,
+		`SELECT count(*) FROM members WHERE guild_id = $1`, guildID,
+	).Scan(&count)
+	return count, err
+}
+
 func (r *memberRepo) GetByGuildID(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error) {
 	// Page members before looking up roles. Both parts use the same snapshot
 	// and connection, including when the caller provides a transaction.

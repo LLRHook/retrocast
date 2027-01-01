@@ -60,6 +60,7 @@ func (s *stubMemberRepo) Create(context.Context, *models.Member) error         {
 func (s *stubMemberRepo) GetByGuildAndUser(context.Context, int64, int64) (*models.Member, error) {
 	return s.member, nil
 }
+func (s *stubMemberRepo) CountByGuildID(context.Context, int64) (int, error) { return 0, nil }
 func (s *stubMemberRepo) GetByGuildID(context.Context, int64, int, int) ([]models.Member, error) {
 	return nil, nil
 }

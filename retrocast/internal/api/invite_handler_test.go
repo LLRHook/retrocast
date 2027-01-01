@@ -91,11 +91,11 @@ func TestGetInvite_Public(t *testing.T) {
 		},
 	}
 	members := &mockMemberRepo{
-		GetByGuildIDFn: func(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error) {
-			return []models.Member{
-				{GuildID: 1, UserID: 100},
-				{GuildID: 1, UserID: 200},
-			}, nil
+		CountByGuildIDFn: func(ctx context.Context, guildID int64) (int, error) {
+			if guildID != 1 {
+				t.Fatalf("member count requested for guild %d", guildID)
+			}
+			return 2, nil
 		},
 	}
 	h := newInviteHandler(invites, guilds, members, &mockRoleRepo{}, &mockBanRepo{}, gw)

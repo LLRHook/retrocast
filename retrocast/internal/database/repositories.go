@@ -44,6 +44,7 @@ type MemberRepository interface {
 	HydrateUsers(ctx context.Context, members []*models.Member) error
 	Create(ctx context.Context, member *models.Member) error
 	GetByGuildAndUser(ctx context.Context, guildID, userID int64) (*models.Member, error)
+	CountByGuildID(ctx context.Context, guildID int64) (int, error)
 	GetByGuildID(ctx context.Context, guildID int64, limit, offset int) ([]models.Member, error)
 	Update(ctx context.Context, member *models.Member) error
 	Delete(ctx context.Context, guildID, userID int64) error
